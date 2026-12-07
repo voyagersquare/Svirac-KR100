@@ -110,17 +110,23 @@ const FILTERS = [{ name: 'Glazba', extensions: ['mp3', 'wav', 'flac', 'ogg', 'og
 
 ipcMain.handle('open-files', async (e) => {
   const win = BrowserWindow.fromWebContents(e.sender);
-  const r = await dialog.showOpenDialog(win, { title: 'Otvori glazbu', properties: ['openFile', 'multiSelections'], filters: FILTERS });
+  const r = await dialog.showOpenDialog(win, { title: 'Otvori glazbu (više pjesama označi s Ctrl ili Shift, sve s Ctrl+A)', properties: ['openFile', 'multiSelections'], filters: FILTERS });
   return r.canceled ? [] : r.filePaths;
 });
 
 ipcMain.handle('open-folder', async (e) => {
   const win = BrowserWindow.fromWebContents(e.sender);
-  const r = await dialog.showOpenDialog(win, { title: 'Otvori mapu s glazbom', properties: ['openDirectory'] });
+  // Windowsov prozor za odabir mape ne prikazuje datoteke, pa se mapa bira klikom na bilo
+  // koju pjesmu u njoj: tako se vide mp3 i ostale glazbene datoteke.
+  const r = await dialog.showOpenDialog(win, {
+    title: 'Otvori mapu: klikni bilo koju pjesmu iz mape – na ploču ide cijela mapa',
+    buttonLabel: 'Otvori mapu',
+    properties: ['openFile'], filters: FILTERS,
+  });
   if (r.canceled || !r.filePaths[0]) return null;
   const out = [];
   const walk = (dir, depth) => {
-    if (depth > 6 || out.length > 5000) return;
+    if (depth > 0 || out.length > 5000) return; // samo ta mapa, bez podmapa
     let ents = [];
     try { ents = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
     ents.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
@@ -130,7 +136,7 @@ ipcMain.handle('open-folder', async (e) => {
       else if (AUDIO_EXT.test(d.name)) out.push(p);
     }
   };
-  walk(r.filePaths[0], 0);
+  walk(path.dirname(r.filePaths[0]), 0);
   return out;
 });
 

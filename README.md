@@ -67,6 +67,9 @@ koja gotove `.exe` datoteke sprema kao artefakt `Svirac-KR100-Windows`.
 - **Pregled cijele pjesme** (tanka traka ispod): klik ili povlačenje premotava.
 - Iznad valnog oblika: naslov, trenutni BPM (s pitchom), pitch i brzina.
 
+- **Otvori datoteke…** (O): odaberi jednu ili više pjesama (Ctrl ili Shift za više, Ctrl+A za sve).
+- **Otvori mapu…**: klikni bilo koju pjesmu iz mape i na ploču idu pjesme iz te mape (prvih 12 po imenu).
+
 Glazbu možeš i povući mišem iz Explorera na gramofon, ili je otvoriti s „Otvori pomoću…".
 
 ### Ploča: 12 pjesama (6 + 6) i singlica

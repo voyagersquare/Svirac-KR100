@@ -214,7 +214,7 @@ async function loadRecord(spec, opts = {}) {
     });
     updateCurrent(0);
     toast(spec.type === 'single' ? `Singlica · 45 okr/min` : `LP · strana ${spec.side} · ${segs.length} ${segs.length === 1 ? 'pjesma' : segs.length < 5 ? 'pjesme' : 'pjesama'}`, 1800, true);
-    renderPlaylist(); savePlaylist();
+    renderPlaylist();
     if (opts.autoplay ?? cfg.autoplay) {
       S.motorOn = true; pushMotor();
       S.cueUp = true;
@@ -252,8 +252,10 @@ function sameEntry(x, y) {
 // prazna mjesta (najviše 12). Ako na ploči nema nijednog mjesta, stavlja se nova ploča.
 // Vraća mjesta odabranih pjesama redom kojim su odabrane.
 function addEntries(list) {
+  // redoslijed kao u Exploreru (po imenu, brojevi prirodno: 2 prije 10), pa prvih 12 ide na ploču
+  const sorted = [...list].sort((x, y) => (x.path || x.name).localeCompare(y.path || y.name, 'hr', { numeric: true, sensitivity: 'base' }));
   const uniq = [];
-  for (const e of list) if (!uniq.some((u) => sameEntry(u, e))) uniq.push(e);
+  for (const e of sorted) if (!uniq.some((u) => sameEntry(u, e))) uniq.push(e);
   const found = uniq.map((e) => slots.findIndex((sl) => sameEntry(sl, e)));
   const fresh = uniq.filter((_, k) => found[k] < 0);
   const free = [];
@@ -265,7 +267,7 @@ function addEntries(list) {
     const placed = uniq.slice(0, SLOTS).map((e, i) => { slots[i] = e; return i; });
     const rejected = uniq.length - placed.length;
     toast(rejected ? `Nova ploča: ${placed.length} pjesama, ${rejected} nije stalo (najviše 12)` : 'Ploča je bila puna – stavljena je nova ploča', 3000, true);
-    renderPlaylist(); savePlaylist();
+    renderPlaylist();
     return placed;
   }
   const placed = [];
@@ -275,7 +277,7 @@ function addEntries(list) {
     if (f < free.length) { slots[free[f]] = e; placed.push(free[f]); f++; } else rejected++;
   });
   if (rejected) toast(`Ploča prima 12 pjesama (6 + 6): dodano ${f}, ${rejected} nije stalo`, 3500, true);
-  renderPlaylist(); savePlaylist();
+  renderPlaylist();
   return placed;
 }
 // otvaranje: jedna pjesma = singlica, više pjesama = LP strana na kojoj je prva
@@ -302,12 +304,6 @@ function addFiles(files) {
 }
 function addPaths(paths) { const list = pathsToEntries(paths); if (list.length) openAndPlay(list); }
 
-function savePlaylist() {
-  if (!api) return;
-  const data = slots.map((e) => (e && e.path ? (({ name, path, title, artist, duration, bpm }) => ({ name, path, title, artist, duration, bpm }))(e) : null));
-  const rec = S.hasTrack ? (track.type === 'single' ? { type: 'single', slot: track.segs[0].slot } : { type: 'lp', side: track.side }) : null;
-  localStorage.setItem(KEY('playlist'), JSON.stringify({ slots: data, rec }));
-}
 async function openFiles() {
   if (api) { const p = await api.openFiles(); if (p && p.length) addPaths(p); }
   else $('fileInput').click();
@@ -394,17 +390,17 @@ function renderPlaylist() {
       }
       if (S.hasTrack && i === track.slot) li.classList.add('cur');
       const tt = document.createElement('span'); tt.className = 'tt';
-      tt.textContent = e.title || e.name;
+      tt.textContent = e.title || e.name.replace(/\.[^.]+$/, '');
       if (e.artist) { const sm = document.createElement('small'); sm.textContent = ` — ${e.artist}`; tt.appendChild(sm); }
       const d = document.createElement('span'); d.className = 'd';
       d.textContent = (e.bpm ? `${e.bpm} · ` : '') + (e.duration ? fmt(e.duration) : '');
       const mk = (txt, title, fn) => { const b = document.createElement('button'); b.className = 'act'; b.textContent = txt; b.title = title; b.onclick = (ev) => { ev.stopPropagation(); fn(); }; return b; };
-      const swap = (j) => { if (j < 0 || j >= SLOTS) return; [slots[i], slots[j]] = [slots[j], slots[i]]; renderPlaylist(); savePlaylist(); };
+      const swap = (j) => { if (j < 0 || j >= SLOTS) return; [slots[i], slots[j]] = [slots[j], slots[i]]; renderPlaylist(); };
       li.append(n, tt, d,
         mk('45', 'Sviraj kao singlicu (dvoklik)', () => loadRecord({ type: 'single', slot: i })),
         mk('▲', 'Pomakni gore', () => swap(i - 1)),
         mk('▼', 'Pomakni dolje', () => swap(i + 1)),
-        mk('✕', 'Ukloni s ploče', () => { slots[i] = null; renderPlaylist(); savePlaylist(); }));
+        mk('✕', 'Ukloni s ploče', () => { slots[i] = null; renderPlaylist(); }));
       li.ondblclick = () => loadRecord({ type: 'single', slot: i });
       ol.appendChild(li);
     }
@@ -901,19 +897,14 @@ async function boot() {
   if (navigator.mediaDevices) navigator.mediaDevices.addEventListener?.('devicechange', listSinks);
   renderPlaylist();
   if (api) {
-    const saved = safeJSON(localStorage.getItem(KEY('playlist')));
-    if (Array.isArray(saved.slots)) slots = saved.slots.slice(0, SLOTS).concat(new Array(SLOTS).fill(null)).slice(0, SLOTS);
-    else if (Array.isArray(saved.items)) slots = saved.items.slice(0, SLOTS).concat(new Array(SLOTS).fill(null)).slice(0, SLOTS);
-    renderPlaylist();
+    // program se uvijek pokreće prazan: ploča iz prošlog sviranja se ne pamti
+    localStorage.removeItem(KEY('playlist'));
     if (cfg.onTop) api.win('top', true);
-    // datoteke otvorene iz Explorera imaju prednost pred zadnjom spremljenom pločom
+    // datoteke s kojima je program pokrenut iz Explorera
     const initial = await api.initialPaths().catch(() => []);
     booted = true;
     requestAnimationFrame(loop);
     if (initial.length) queueOpen(initial);
-    else if (!openBatch.length && saved.rec && (saved.rec.type === 'lp' ? sideSlots(saved.rec.side).length : slots[saved.rec.slot])) {
-      loadRecord(saved.rec, { autoplay: false });
-    }
     return;
   }
   booted = true;

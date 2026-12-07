@@ -72,6 +72,8 @@ Glazbu možeš i povući mišem iz Explorera na gramofon, ili je otvoriti s „O
 ### Ploča: 12 pjesama (6 + 6) i singlica
 
 Kao na pravom gramofonu, na ploču stane najviše **12 pjesama**: **strana A (A1–A6)** i **strana B (B1–B6)**.
+Pjesme se slažu redom po imenu (kao u Exploreru): prvih 6 na stranu A, sljedećih 6 na stranu B.
+Npr. 7 pjesama = A1–A6 i B1, a od 30 odabranih na ploču idu prvih 12.
 Pjesma koja je već na ploči ne dodaje se ponovno, nego svira s mjesta na kojem je.
 Ako odabrane pjesme ne stanu sve, dodaju se koliko ima mjesta (poruka kaže koliko nije stalo).
 Ako je ploča potpuno puna, a odabereš novu pjesmu (npr. dvoklikom u Exploreru), skida se stara ploča i stavlja nova s odabranim pjesmama.
@@ -92,7 +94,7 @@ Pjesmu iz popisa makni s ✕ da oslobodiš mjesto, a s ▲ / ▼ je premjesti (i
 
 - Otvoriš li **jednu datoteku** (npr. dvoklikom u Exploreru), svira kao singlica. Otvoriš li **više datoteka**,
   one popune slobodna mjesta i svira strana na kojoj je prva od njih, od te pjesme.
-  Pri pokretanju bez datoteke na gramofonu je zadnja ploča (ne svira dok je ne pokreneš).
+  Program se uvijek pokreće prazan i ne pamti ploču iz prošlog sviranja (postavke se pamte).
 - Timer gore mjeri trenutnu pjesmu (npr. „PROTEKLO · A2"), a pregled valnog oblika pokazuje cijelu stranu s granicama pjesama.
 
 ### Tipkovnica

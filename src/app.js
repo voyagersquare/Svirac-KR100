@@ -276,6 +276,7 @@ function addEntries(list) {
     // ploča je puna: skini je i stavi novu s odabranim pjesmama
     slots = new Array(SLOTS).fill(null);
     const placed = uniq.slice(0, SLOTS).map((e, i) => { slots[i] = e; return i; });
+    placed.newRecord = true;
     const rejected = uniq.length - placed.length;
     toast(rejected ? `Nova ploča: ${placed.length} pjesama, ${rejected} nije stalo (najviše 12)` : 'Ploča je bila puna – stavljena je nova ploča', 3000, true);
     renderPlaylist();
@@ -292,11 +293,24 @@ function addEntries(list) {
   return placed;
 }
 // otvaranje: jedna pjesma = singlica, više pjesama = LP strana na kojoj je prva
-function openAndPlay(list) {
-  const placed = addEntries(list);
+function playPlaced(placed) {
   if (!placed.length) return;
   if (placed.length === 1) loadRecord({ type: 'single', slot: placed[0] });
   else loadRecord({ type: 'lp', side: sideOf(placed[0]) }, { startSlot: placed[0] });
+}
+function openAndPlay(list) { playPlaced(addEntries(list)); }
+// Explorer: pjesme koje stignu nekoliko sekundi nakon prethodnih (Windows pokreće program
+// za svaku označenu pjesmu posebno) idu na istu ploču, kao da su odabrane zajedno.
+let lastOpen = { t: -1e9, slots: [] };
+function openFromExplorer(paths) {
+  const list = pathsToEntries(paths);
+  if (!list.length) return;
+  const placed = addEntries(list);
+  const now = performance.now();
+  let all = placed;
+  if (!placed.newRecord && now - lastOpen.t < 6000) all = [...new Set([...lastOpen.slots.filter((i) => slots[i]), ...placed])].sort((a, b) => a - b);
+  lastOpen = { t: now, slots: all };
+  playPlaced(all);
 }
 function filesToEntries(files) {
   return [...files].filter((f) => AUDIO_EXT.test(f.name) || (f.type || '').startsWith('audio/')).map((f) => {
@@ -887,12 +901,12 @@ let openBatch = [], openBatchT = 0, booted = false;
 function queueOpen(paths) {
   openBatch.push(...paths);
   clearTimeout(openBatchT);
-  openBatchT = setTimeout(flushOpen, 700);
+  openBatchT = setTimeout(flushOpen, 1000);
 }
 function flushOpen() {
   if (!booted) { openBatchT = setTimeout(flushOpen, 200); return; }
   const p = openBatch; openBatch = [];
-  if (p.length) addPaths(p);
+  if (p.length) openFromExplorer(p);
 }
 if (api) api.onOpenPaths(queueOpen);
 

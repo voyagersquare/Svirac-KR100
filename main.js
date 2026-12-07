@@ -19,7 +19,15 @@ if (!app.requestSingleInstanceLock()) { app.quit(); }
 let deckCount = 0;
 const windows = new Set();
 // datoteke s kojima je prozor otvoren: prozor ih sam zatraži kad je spreman (ne mogu se izgubiti)
+// Datoteke za prozor čuvaju se dok prozor ne bude spreman (dok se učitava, poruke bi se izgubile).
+// Explorer za 10 označenih pjesama pokrene program 10 puta: prvi preuzme ostale preko second-instance.
 const initialPaths = new Map();
+const readyWc = new Set();
+function deliverPaths(win, files) {
+  const id = win.webContents.id;
+  if (readyWc.has(id)) win.webContents.send('open-paths', files);
+  else initialPaths.set(id, (initialPaths.get(id) || []).concat(files));
+}
 
 function filesFromArgv(argv) {
   return argv.slice(1).filter((a) => !a.startsWith('-') && AUDIO_EXT.test(a) && fs.existsSync(a));
@@ -43,7 +51,7 @@ function createWindow(initialFiles = []) {
   if (initialFiles.length) initialPaths.set(wcId, initialFiles);
   if (SELFTEST && deckCount === 1) runSelfTest(win);
   windows.add(win);
-  win.on('closed', () => { windows.delete(win); initialPaths.delete(wcId); });
+  win.on('closed', () => { windows.delete(win); initialPaths.delete(wcId); readyWc.delete(wcId); });
   return win;
 }
 
@@ -66,7 +74,8 @@ function runSelfTest(win) {
     } catch (err) { log.push('executeJavaScript: ' + err.message); }
     for (const m of app.getAppMetrics()) maxMemMB = Math.max(maxMemMB, Math.round(m.memory.workingSetSize / 1024));
     if (st && st.has && loadedAt == null) loadedAt = (Date.now() - t0) / 1000;
-    const done = st && st.has && st.posSec > 3 && st.vel > 0.5;
+    const minFilled = +(process.env.SVIRAC_SELFTEST_FILLED || 0);
+    const done = st && st.has && st.posSec > 3 && st.vel > 0.5 && st.filled >= minFilled && (!minFilled || st.type === 'lp');
     if (done || Date.now() - t0 > 120000) {
       fs.writeFileSync(SELFTEST, JSON.stringify({ ok: !!done, loadedAt, secs: (Date.now() - t0) / 1000, maxMemMB, st, log }, null, 1));
       app.exit(0);
@@ -83,9 +92,10 @@ app.on('second-instance', (_e, argv) => {
   if (win) {
     if (win.isMinimized()) win.restore();
     win.focus();
-    if (files.length) win.webContents.send('open-paths', files);
-  } else createWindow(files);
+    if (files.length) deliverPaths(win, files);
+  } else earlyPaths.push(...files); // prozor još nije napravljen
 });
+const earlyPaths = [];
 
 app.whenReady().then(() => {
   protocol.handle('app', (req) => {
@@ -95,13 +105,14 @@ app.whenReady().then(() => {
     if (!file.startsWith(SRC)) return new Response('forbidden', { status: 403 });
     return net.fetch(pathToFileURL(file).toString());
   });
-  createWindow(filesFromArgv(process.argv));
+  createWindow(filesFromArgv(process.argv).concat(earlyPaths.splice(0)));
 });
 
 app.on('window-all-closed', () => app.quit());
 
 // ---------- IPC ----------
 ipcMain.handle('initial-paths', (e) => {
+  readyWc.add(e.sender.id);
   const p = initialPaths.get(e.sender.id) || [];
   initialPaths.delete(e.sender.id);
   return p;

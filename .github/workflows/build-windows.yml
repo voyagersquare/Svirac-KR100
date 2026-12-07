@@ -75,7 +75,25 @@ jobs:
             $r = $txt | ConvertFrom-Json
             if (-not $r.ok -or $r.st.type -ne $t.type) { Write-Host "$($t.name): NE RADI"; $fail = $true } else { Write-Host "$($t.name): OK (učitano za $($r.loadedAt) s, memorija $($r.maxMemMB) MB)" }
           }
-          Remove-Item Env:\SVIRAC_SELFTEST
+          # kao Explorer s 10 označenih pjesama i Enter: program se pokrene 10 puta, po jednom za svaku pjesmu
+          $ten = 1..10 | ForEach-Object { $f = Join-Path $m ("{0:D2}-Album_Pjesma {0}.mp3" -f $_); Copy-Item test\fixtures\test.mp3 $f; $f }
+          $out = Join-Path $env:RUNNER_TEMP 'selftest-explorer.json'
+          $env:SVIRAC_SELFTEST = $out
+          $env:SVIRAC_SELFTEST_FILLED = '10'
+          foreach ($f in $ten) { Start-Process $exe -ArgumentList "`"$f`"" ; Start-Sleep -Milliseconds 60 }
+          $deadline = (Get-Date).AddSeconds(180)
+          while ((Get-Process | Where-Object { $_.Path -eq $exe }) -and (Get-Date) -lt $deadline) { Start-Sleep -Seconds 1 }
+          Get-Process | Where-Object { $_.Path -eq $exe } | Stop-Process -Force
+          Start-Sleep -Seconds 2
+          if (-not (Test-Path $out)) { Write-Host 'Explorer (10 pjesama): nema rezultata'; $fail = $true }
+          else {
+            $txt = Get-Content $out -Raw -Encoding UTF8
+            Write-Host '---- Explorer (10 pjesama) ----'
+            Write-Host $txt
+            $r = $txt | ConvertFrom-Json
+            if (-not $r.ok -or $r.st.filled -ne 10 -or $r.st.type -ne 'lp') { Write-Host 'Explorer (10 pjesama): NE RADI'; $fail = $true } else { Write-Host "Explorer (10 pjesama): OK, na ploči $($r.st.filled) pjesama, svira $($r.st.title)" }
+          }
+          Remove-Item Env:\SVIRAC_SELFTEST, Env:\SVIRAC_SELFTEST_FILLED
           if ($fail) { throw 'Učitavanje mp3 ne radi' }
 
           # deinstalacija čisti registar

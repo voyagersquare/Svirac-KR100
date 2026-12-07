@@ -8,5 +8,6 @@ contextBridge.exposeInMainWorld('svirac', {
   win: (action, arg) => ipcRenderer.send('win', action, arg),
   dragStart: () => ipcRenderer.send('drag-start'),
   dragEnd: () => ipcRenderer.send('drag-end'),
+  initialPaths: () => ipcRenderer.invoke('initial-paths'),
   onOpenPaths: (cb) => ipcRenderer.on('open-paths', (_e, paths) => cb(paths)),
 });

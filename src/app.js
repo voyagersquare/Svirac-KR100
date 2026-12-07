@@ -218,7 +218,10 @@ async function loadRecord(spec, opts = {}) {
     if (opts.autoplay ?? cfg.autoplay) {
       S.motorOn = true; pushMotor();
       S.cueUp = true;
-      moveArmTo(phiForRadius(REC.r - 4), opts.fast ? 0.5 : 0.9, () => { S.cueUp = false; });
+      // igla na početak strane ili na prvu odabranu pjesmu
+      const k = opts.startSlot != null ? segs.findIndex((sg) => sg.slot === opts.startSlot) : -1;
+      const r0 = k > 0 ? radiusForPos(segs[k].start - 0.5 * sr) : REC.r - 4;
+      moveArmTo(phiForRadius(r0), opts.fast ? 0.5 : 0.9, () => { S.cueUp = false; });
     } else if (Math.abs(S.armPhi - ARM_REST) > 0.01) moveArmTo(ARM_REST, 0.7);
   } catch (e) {
     console.error(e);
@@ -238,18 +241,40 @@ function updateCurrent(pos) {
   document.querySelectorAll('#playlist li[data-slot]').forEach((li) => li.classList.toggle('cur', +li.dataset.slot === sg.slot));
 }
 
-// dodavanje na ploču: popunjava prazna mjesta, najviše 12
+// ista datoteka: ista putanja (Windows ne razlikuje velika i mala slova) ili isto ime i veličina
+function sameEntry(x, y) {
+  if (!x || !y) return false;
+  if (x.path && y.path) return x.path.toLowerCase() === y.path.toLowerCase();
+  const sx = x.file ? x.file.size : x.size, sy = y.file ? y.file.size : y.size;
+  return x.name === y.name && sx != null && sx === sy;
+}
+// dodavanje na ploču: pjesma koja je već na ploči se ne dodaje ponovno, nove popunjavaju
+// prazna mjesta (najviše 12). Ako na ploči nema nijednog mjesta, stavlja se nova ploča.
+// Vraća mjesta odabranih pjesama redom kojim su odabrane.
 function addEntries(list) {
+  const uniq = [];
+  for (const e of list) if (!uniq.some((u) => sameEntry(u, e))) uniq.push(e);
+  const found = uniq.map((e) => slots.findIndex((sl) => sameEntry(sl, e)));
+  const fresh = uniq.filter((_, k) => found[k] < 0);
   const free = [];
   slots.forEach((sl, i) => { if (!sl) free.push(i); });
-  const placed = [];
-  for (const e of list) { if (placed.length >= free.length) break; slots[free[placed.length]] = e; placed.push(free[placed.length]); }
-  const rejected = list.length - placed.length;
-  if (rejected) {
-    toast(placed.length
-      ? `Ploča prima 12 pjesama (6 + 6): dodano ${placed.length}, ${rejected} nije stalo`
-      : 'Ploča je puna: 12 pjesama (6 po strani). Ukloni pjesmu da dodaš novu.', 3500, true);
+
+  if (fresh.length && !free.length) {
+    // ploča je puna: skini je i stavi novu s odabranim pjesmama
+    slots = new Array(SLOTS).fill(null);
+    const placed = uniq.slice(0, SLOTS).map((e, i) => { slots[i] = e; return i; });
+    const rejected = uniq.length - placed.length;
+    toast(rejected ? `Nova ploča: ${placed.length} pjesama, ${rejected} nije stalo (najviše 12)` : 'Ploča je bila puna – stavljena je nova ploča', 3000, true);
+    renderPlaylist(); savePlaylist();
+    return placed;
   }
+  const placed = [];
+  let f = 0, rejected = 0;
+  uniq.forEach((e, k) => {
+    if (found[k] >= 0) { placed.push(found[k]); return; }
+    if (f < free.length) { slots[free[f]] = e; placed.push(free[f]); f++; } else rejected++;
+  });
+  if (rejected) toast(`Ploča prima 12 pjesama (6 + 6): dodano ${f}, ${rejected} nije stalo`, 3500, true);
   renderPlaylist(); savePlaylist();
   return placed;
 }
@@ -258,7 +283,7 @@ function openAndPlay(list) {
   const placed = addEntries(list);
   if (!placed.length) return;
   if (placed.length === 1) loadRecord({ type: 'single', slot: placed[0] });
-  else loadRecord({ type: 'lp', side: sideOf(placed[0]) });
+  else loadRecord({ type: 'lp', side: sideOf(placed[0]) }, { startSlot: placed[0] });
 }
 function filesToEntries(files) {
   return [...files].filter((f) => AUDIO_EXT.test(f.name) || (f.type || '').startsWith('audio/')).map((f) => {
@@ -849,6 +874,21 @@ window.addEventListener('drop', (e) => {
 });
 
 // ---------------- start ----------------
+// Explorer pokreće program po jednom za svaku odabranu datoteku: datoteke koje stignu
+// u kratkom razmaku skupljaju se i otvaraju zajedno.
+let openBatch = [], openBatchT = 0, booted = false;
+function queueOpen(paths) {
+  openBatch.push(...paths);
+  clearTimeout(openBatchT);
+  openBatchT = setTimeout(flushOpen, 700);
+}
+function flushOpen() {
+  if (!booted) { openBatchT = setTimeout(flushOpen, 200); return; }
+  const p = openBatch; openBatch = [];
+  if (p.length) addPaths(p);
+}
+if (api) api.onOpenPaths(queueOpen);
+
 async function boot() {
   try { await document.fonts.load('800 40px SvBrand'); await document.fonts.load('400 20px SvScript'); await document.fonts.load('500 12px SvCond'); await document.fonts.load('600 12px SvCond'); } catch { /* fallback */ }
   buildSide();
@@ -865,15 +905,18 @@ async function boot() {
     if (Array.isArray(saved.slots)) slots = saved.slots.slice(0, SLOTS).concat(new Array(SLOTS).fill(null)).slice(0, SLOTS);
     else if (Array.isArray(saved.items)) slots = saved.items.slice(0, SLOTS).concat(new Array(SLOTS).fill(null)).slice(0, SLOTS);
     renderPlaylist();
-    if (saved.rec && (saved.rec.type === 'lp' ? sideSlots(saved.rec.side).length : slots[saved.rec.slot])) {
-      await loadRecord(saved.rec, { autoplay: false });
-    }
-    // Explorer pokreće program po jednom za svaku odabranu datoteku: datoteke koje stignu
-    // u kratkom razmaku dodaju se na popis, a svirati počinje samo prva.
-    let batch = [], batchT = 0;
-    api.onOpenPaths((paths) => { batch.push(...paths); clearTimeout(batchT); batchT = setTimeout(() => { const p = batch; batch = []; addPaths(p); }, 700); });
     if (cfg.onTop) api.win('top', true);
+    // datoteke otvorene iz Explorera imaju prednost pred zadnjom spremljenom pločom
+    const initial = await api.initialPaths().catch(() => []);
+    booted = true;
+    requestAnimationFrame(loop);
+    if (initial.length) queueOpen(initial);
+    else if (!openBatch.length && saved.rec && (saved.rec.type === 'lp' ? sideSlots(saved.rec.side).length : slots[saved.rec.slot])) {
+      loadRecord(saved.rec, { autoplay: false });
+    }
+    return;
   }
+  booted = true;
   requestAnimationFrame(loop);
 }
 boot();

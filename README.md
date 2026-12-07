@@ -72,7 +72,9 @@ Glazbu možeš i povući mišem iz Explorera na gramofon, ili je otvoriti s „O
 ### Ploča: 12 pjesama (6 + 6) i singlica
 
 Kao na pravom gramofonu, na ploču stane najviše **12 pjesama**: **strana A (A1–A6)** i **strana B (B1–B6)**.
-Kad je ploča puna, nove pjesme se ne dodaju (poruka kaže koliko je dodano, a koliko nije stalo).
+Pjesma koja je već na ploči ne dodaje se ponovno, nego svira s mjesta na kojem je.
+Ako odabrane pjesme ne stanu sve, dodaju se koliko ima mjesta (poruka kaže koliko nije stalo).
+Ako je ploča potpuno puna, a odabereš novu pjesmu (npr. dvoklikom u Exploreru), skida se stara ploča i stavlja nova s odabranim pjesmama.
 Pjesmu iz popisa makni s ✕ da oslobodiš mjesto, a s ▲ / ▼ je premjesti (i na drugu stranu).
 
 - **LP (33⅓ okr/min, 12")**: pjesme jedne strane su „utisnute" jedna za drugom, s kratkom tišinom između.
@@ -89,7 +91,8 @@ Pjesmu iz popisa makni s ✕ da oslobodiš mjesto, a s ▲ / ▼ je premjesti (i
   ![Singlica na gramofonu](docs/svirac-kr100-singlica.png)
 
 - Otvoriš li **jednu datoteku** (npr. dvoklikom u Exploreru), svira kao singlica. Otvoriš li **više datoteka**,
-  one popune slobodna mjesta i svira strana na kojoj je prva od njih.
+  one popune slobodna mjesta i svira strana na kojoj je prva od njih, od te pjesme.
+  Pri pokretanju bez datoteke na gramofonu je zadnja ploča (ne svira dok je ne pokreneš).
 - Timer gore mjeri trenutnu pjesmu (npr. „PROTEKLO · A2"), a pregled valnog oblika pokazuje cijelu stranu s granicama pjesama.
 
 ### Tipkovnica

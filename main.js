@@ -18,6 +18,8 @@ if (!app.requestSingleInstanceLock()) { app.quit(); }
 
 let deckCount = 0;
 const windows = new Set();
+// datoteke s kojima je prozor otvoren: prozor ih sam zatraži kad je spreman (ne mogu se izgubiti)
+const initialPaths = new Map();
 
 function filesFromArgv(argv) {
   return argv.slice(1).filter((a) => !a.startsWith('-') && AUDIO_EXT.test(a) && fs.existsSync(a));
@@ -37,9 +39,10 @@ function createWindow(initialFiles = []) {
   });
   win.setAspectRatio(ASPECT);
   win.loadURL(`app://svirac/index.html?deck=${deckCount}`);
-  if (initialFiles.length) win.webContents.once('did-finish-load', () => win.webContents.send('open-paths', initialFiles));
+  const wcId = win.webContents.id;
+  if (initialFiles.length) initialPaths.set(wcId, initialFiles);
   windows.add(win);
-  win.on('closed', () => windows.delete(win));
+  win.on('closed', () => { windows.delete(win); initialPaths.delete(wcId); });
   return win;
 }
 
@@ -67,6 +70,11 @@ app.whenReady().then(() => {
 app.on('window-all-closed', () => app.quit());
 
 // ---------- IPC ----------
+ipcMain.handle('initial-paths', (e) => {
+  const p = initialPaths.get(e.sender.id) || [];
+  initialPaths.delete(e.sender.id);
+  return p;
+});
 const FILTERS = [{ name: 'Glazba', extensions: ['mp3', 'wav', 'flac', 'ogg', 'oga', 'm4a', 'aac', 'opus', 'webm', 'aif', 'aiff'] }, { name: 'Sve datoteke', extensions: ['*'] }];
 
 ipcMain.handle('open-files', async (e) => {

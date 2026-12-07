@@ -24,6 +24,13 @@ Izrada instalacijskog programa (`dist/…Setup….exe`) i prijenosne verzije (`d
 npm run dist
 ```
 
+### Svirac kao zadani program za glazbu
+
+Instalacijski program (`…Setup.exe`, ne prijenosna verzija) registrira Svirac za MP3, WAV, FLAC, OGG, M4A, AAC i OPUS.
+Nakon instalacije desni klik na pjesmu → **Otvori pomoću** → **Odaberi drugu aplikaciju** → **Svirac KR-100** → **Postavi kao zadano**,
+ili **Postavke → Aplikacije → Zadane aplikacije → Svirac KR-100**. Windows ne dopušta da se program sam postavi kao zadani.
+Deinstalacija briše registraciju.
+
 Svaki push na GitHub pokreće i radnju **Windows build** (`.github/workflows/build-windows.yml`),
 koja gotove `.exe` datoteke sprema kao artefakt `Svirac-KR100-Windows`.
 

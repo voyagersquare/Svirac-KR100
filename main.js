@@ -1,0 +1,146 @@
+// Svirac KR-100 – Electron glavni proces (Windows 11)
+const { app, BrowserWindow, protocol, net, ipcMain, dialog, screen } = require('electron');
+const path = require('path');
+const fs = require('fs');
+const { pathToFileURL } = require('url');
+
+const SRC = path.join(__dirname, 'src');
+const ASPECT = 1723 / 1352;
+const AUDIO_EXT = /\.(mp3|wav|flac|ogg|oga|m4a|aac|opus|webm|wma|aif|aiff)$/i;
+
+protocol.registerSchemesAsPrivileged([
+  { scheme: 'app', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true } },
+]);
+app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
+
+if (!app.requestSingleInstanceLock()) { app.quit(); }
+
+let deckCount = 0;
+const windows = new Set();
+
+function filesFromArgv(argv) {
+  return argv.slice(1).filter((a) => !a.startsWith('-') && AUDIO_EXT.test(a) && fs.existsSync(a));
+}
+
+function createWindow(initialFiles = []) {
+  deckCount += 1;
+  const width = 1100;
+  const win = new BrowserWindow({
+    width, height: Math.round(width / ASPECT),
+    minWidth: 520, minHeight: Math.round(520 / ASPECT),
+    frame: false, transparent: true, backgroundColor: '#00000000', hasShadow: false,
+    resizable: true, maximizable: false, fullscreenable: true,
+    title: 'Svirac KR-100',
+    icon: path.join(__dirname, 'build', 'icon.png'),
+    webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, backgroundThrottling: false },
+  });
+  win.setAspectRatio(ASPECT);
+  win.loadURL(`app://svirac/index.html?deck=${deckCount}`);
+  if (initialFiles.length) win.webContents.once('did-finish-load', () => win.webContents.send('open-paths', initialFiles));
+  windows.add(win);
+  win.on('closed', () => windows.delete(win));
+  return win;
+}
+
+app.on('second-instance', (_e, argv) => {
+  const files = filesFromArgv(argv);
+  const win = [...windows][0];
+  if (win) {
+    if (win.isMinimized()) win.restore();
+    win.focus();
+    if (files.length) win.webContents.send('open-paths', files);
+  } else createWindow(files);
+});
+
+app.whenReady().then(() => {
+  protocol.handle('app', (req) => {
+    const u = new URL(req.url);
+    const rel = decodeURIComponent(u.pathname).replace(/^\/+/, '');
+    const file = path.normalize(path.join(SRC, rel));
+    if (!file.startsWith(SRC)) return new Response('forbidden', { status: 403 });
+    return net.fetch(pathToFileURL(file).toString());
+  });
+  createWindow(filesFromArgv(process.argv));
+});
+
+app.on('window-all-closed', () => app.quit());
+
+// ---------- IPC ----------
+const FILTERS = [{ name: 'Glazba', extensions: ['mp3', 'wav', 'flac', 'ogg', 'oga', 'm4a', 'aac', 'opus', 'webm', 'aif', 'aiff'] }, { name: 'Sve datoteke', extensions: ['*'] }];
+
+ipcMain.handle('open-files', async (e) => {
+  const win = BrowserWindow.fromWebContents(e.sender);
+  const r = await dialog.showOpenDialog(win, { title: 'Otvori glazbu', properties: ['openFile', 'multiSelections'], filters: FILTERS });
+  return r.canceled ? [] : r.filePaths;
+});
+
+ipcMain.handle('open-folder', async (e) => {
+  const win = BrowserWindow.fromWebContents(e.sender);
+  const r = await dialog.showOpenDialog(win, { title: 'Otvori mapu s glazbom', properties: ['openDirectory'] });
+  if (r.canceled || !r.filePaths[0]) return null;
+  const out = [];
+  const walk = (dir, depth) => {
+    if (depth > 6 || out.length > 5000) return;
+    let ents = [];
+    try { ents = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+    ents.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
+    for (const d of ents) {
+      const p = path.join(dir, d.name);
+      if (d.isDirectory()) walk(p, depth + 1);
+      else if (AUDIO_EXT.test(d.name)) out.push(p);
+    }
+  };
+  walk(r.filePaths[0], 0);
+  return out;
+});
+
+ipcMain.handle('read-file', async (_e, p) => {
+  if (typeof p !== 'string' || !AUDIO_EXT.test(p)) throw new Error('Nepodržana datoteka');
+  const buf = await fs.promises.readFile(p);
+  return new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
+});
+
+ipcMain.on('win', (e, action, arg) => {
+  const win = BrowserWindow.fromWebContents(e.sender);
+  if (!win) return;
+  switch (action) {
+    case 'minimize': win.minimize(); break;
+    case 'close': win.close(); break;
+    case 'top': win.setAlwaysOnTop(!!arg); break;
+    case 'fullscreen': win.setFullScreen(!win.isFullScreen()); break;
+    case 'size': {
+      const w = Math.max(520, Math.min(4000, Number(arg) || 1100));
+      win.setFullScreen(false);
+      win.setSize(w, Math.round(w / ASPECT));
+      break;
+    }
+    case 'new-deck': {
+      const n = createWindow();
+      const [x, y] = win.getPosition();
+      n.setPosition(x + 40, y + 40);
+      break;
+    }
+  }
+});
+
+// pomicanje prozora povlačenjem kućišta
+const drags = new Map();
+ipcMain.on('drag-start', (e) => {
+  const win = BrowserWindow.fromWebContents(e.sender);
+  if (!win || win.isFullScreen()) return;
+  const c = screen.getCursorScreenPoint();
+  const [wx, wy] = win.getPosition();
+  const [ww, wh] = win.getSize();
+  const off = { x: c.x - wx, y: c.y - wy };
+  clearInterval(drags.get(win.id));
+  drags.set(win.id, setInterval(() => {
+    if (win.isDestroyed()) return;
+    const p = screen.getCursorScreenPoint();
+    win.setBounds({ x: p.x - off.x, y: p.y - off.y, width: ww, height: wh });
+  }, 8));
+});
+ipcMain.on('drag-end', (e) => {
+  const win = BrowserWindow.fromWebContents(e.sender);
+  if (!win) return;
+  clearInterval(drags.get(win.id)); drags.delete(win.id);
+});

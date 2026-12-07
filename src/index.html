@@ -1,0 +1,98 @@
+<!DOCTYPE html>
+<html lang="hr">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self' app:; img-src 'self' app: blob: data:; media-src 'self' app: blob:; style-src 'self' app: 'unsafe-inline'; font-src 'self' app:; script-src 'self' app:; worker-src 'self' app: blob:">
+<title>Svirac KR-100</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="stage">
+  <canvas id="tt"></canvas>
+  <div id="winctl" hidden>
+    <button data-win="minimize" title="Smanji">&#x2013;</button>
+    <button data-win="close" title="Zatvori">&#x2715;</button>
+  </div>
+  <div id="toast"></div>
+  <div id="tip"></div>
+  <div id="hud" hidden>
+    <div class="t" id="hudTitle">—</div>
+    <div class="r"><span id="hudTime">0:00 / 0:00</span><span id="hudPitch">±0.00 %</span><span id="hudBpm">— BPM</span></div>
+  </div>
+</div>
+
+<aside id="drawer" aria-hidden="true">
+  <header>
+    <div>
+      <div class="now" id="nowTitle">Nema ploče</div>
+      <div class="sub" id="nowArtist">Povuci glazbu na gramofon ili otvori datoteke</div>
+    </div>
+    <button class="x" id="drawerClose" title="Zatvori (P)">&#x2715;</button>
+  </header>
+  <div class="meter">
+    <div class="bar"><div id="progress"></div></div>
+    <div class="row"><span id="tElapsed">0:00</span><span id="tBpm">— BPM</span><span id="tRemain">-0:00</span></div>
+  </div>
+  <div class="buttons">
+    <button id="bOpen">Otvori datoteke…</button>
+    <button id="bFolder">Otvori mapu…</button>
+    <button id="bPrev" title="Prethodna (B)">⏮</button>
+    <button id="bNext" title="Sljedeća (N)">⏭</button>
+  </div>
+  <ol id="playlist"></ol>
+  <details open>
+    <summary>Postavke</summary>
+    <label class="rng">Glasnoća <input type="range" id="sVol" min="0" max="1.2" step="0.01"><span id="vVol"></span></label>
+    <label class="rng">Start (zalet) <input type="range" id="sStart" min="0.05" max="4" step="0.05"><span id="vStart"></span></label>
+    <label class="rng">Kočenje <input type="range" id="sBrake" min="0.05" max="4" step="0.05"><span id="vBrake"></span></label>
+    <label class="rng">Hvat slipmata <input type="range" id="sRelease" min="0.02" max="0.6" step="0.01"><span id="vRelease"></span></label>
+    <label class="rng">Pucketanje vinila <input type="range" id="sCrackle" min="0" max="1" step="0.01"><span id="vCrackle"></span></label>
+    <label class="rng">Phono ton (visoki) <input type="range" id="sTone" min="4000" max="20000" step="100"><span id="vTone"></span></label>
+    <label class="chk"><input type="checkbox" id="cAutoplay"> Automatski spusti iglu i pokreni kod učitavanja</label>
+    <label class="chk"><input type="checkbox" id="cAutonext"> Na kraju pjesme pusti sljedeću</label>
+    <label class="chk"><input type="checkbox" id="cRepeat"> Ponavljaj popis</label>
+    <label class="chk"><input type="checkbox" id="cRecord"> Prikaži gramofonsku ploču (isključeno = samo slipmat)</label>
+    <label class="chk"><input type="checkbox" id="cHud"> Prikaži info traku (H)</label>
+    <label class="chk"><input type="checkbox" id="cTop"> Uvijek na vrhu</label>
+    <label class="sel">Mrežna frekvencija (stroboskop)
+      <select id="sMains"><option value="100">50 Hz</option><option value="120">60 Hz</option></select></label>
+    <label class="sel">Izlaz zvuka
+      <select id="sSink"><option value="">Zadani uređaj</option></select></label>
+    <div class="buttons"><button id="bNewDeck">Novi gramofon (Ctrl+N)</button></div>
+  </details>
+  <details>
+    <summary>Prečaci i upravljanje</summary>
+    <div class="help">
+      <p><b>Miš</b></p>
+      <ul>
+        <li>Klik na <b>START·STOP</b> – motor; <b>Shift+klik</b> – sviranje unatrag</li>
+        <li>Povuci <b>ploču</b> – scratch naprijed/natrag (dok držiš, tanjur se vrti ispod slipmata)</li>
+        <li>Kotačić iznad ploče – nudge (privremeno ubrzaj/uspori)</li>
+        <li>Klik/povuci na <b>rubu tanjura</b> – kočenje prstom</li>
+        <li>Povuci <b>glavu zvučnice</b> – postavi iglu bilo gdje na ploči</li>
+        <li><b>Ručica za podizanje</b> (cue) – podigni / spusti iglu</li>
+        <li><b>Pitch klizač</b> – povuci, kotačić za fino, dvoklik = 0</li>
+        <li><b>×2</b> – raspon ±8% / ±16%, <b>RESET</b> – quartz lock na 0%</li>
+        <li><b>33 / 45</b> – brzina; Shift+klik na 45 = 78 okr/min</li>
+        <li>Kotačić na <b>protuutegu</b> – glasnoća, na <b>anti-skatingu</b> – pucketanje</li>
+        <li><b>Adapter 45</b> (gore lijevo) – otvori datoteke; <b>pločica</b> – ova ploča</li>
+        <li>Desni klik – izbornik; povuci kućište – pomakni prozor</li>
+      </ul>
+      <p><b>Tipkovnica</b></p>
+      <ul>
+        <li>Razmak – start/stop · R – unatrag · 3/4/7 – 33/45/78</li>
+        <li>↑/↓ – pitch ±0.1% (Shift ±1%) · 0 – reset · X – ×2</li>
+        <li>←/→ – nudge · Shift+←/→ – premotaj ±10 s</li>
+        <li>Z / C – scratch unatrag / naprijed (drži)</li>
+        <li>Q – cue ručica · L – ciljno svjetlo · O – otvori · N/B – sljedeća/prethodna</li>
+        <li>+/- – glasnoća · P – ova ploča · H – info traka · F11 – puni zaslon</li>
+      </ul>
+    </div>
+  </details>
+</aside>
+
+<div id="menu" hidden></div>
+<input type="file" id="fileInput" multiple accept="audio/*,.mp3,.wav,.flac,.ogg,.m4a,.aac,.opus,.webm" hidden>
+<script type="module" src="app.js"></script>
+</body>
+</html>

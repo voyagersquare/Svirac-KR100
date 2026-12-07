@@ -1,0 +1,41 @@
+{
+  "name": "svirac-kr100",
+  "productName": "Svirac KR-100",
+  "version": "0.1.0",
+  "description": "Glazbeni player za Windows 11 u obliku DJ gramofona s izravnim pogonom (scratch, reverse, pitch, stroboskop).",
+  "main": "main.js",
+  "author": "voyagersquare",
+  "license": "UNLICENSED",
+  "private": true,
+  "scripts": {
+    "start": "electron .",
+    "dist": "electron-builder --win nsis portable",
+    "dist:dir": "electron-builder --win dir",
+    "web": "npx --yes http-server src -p 8080 -c-1"
+  },
+  "devDependencies": {
+    "electron": "^45.6.1",
+    "electron-builder": "^26.0.12"
+  },
+  "build": {
+    "appId": "com.voyagersquare.svirac.kr100",
+    "productName": "Svirac KR-100",
+    "copyright": "Svirac KR-100",
+    "files": ["main.js", "preload.js", "src/**/*", "build/icon.png"],
+    "directories": { "output": "dist", "buildResources": "build" },
+    "win": {
+      "target": ["nsis", "portable"],
+      "icon": "build/icon.ico",
+      "artifactName": "Svirac-KR100-${version}-${arch}-${target}.${ext}"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "shortcutName": "Svirac KR-100"
+    },
+    "fileAssociations": [
+      { "ext": ["mp3", "wav", "flac", "ogg", "m4a", "aac", "opus"], "name": "Audio", "description": "Glazba", "role": "Viewer" }
+    ]
+  }
+}

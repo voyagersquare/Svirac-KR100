@@ -1,0 +1,713 @@
+// Svirac KR-100 – glavna logika: stanje gramofona, interakcija, popis pjesama.
+
+import { G, TAU, RPM_BASE, ARM_REST, PHI_MAX, phiForRadius, radiusAt, stylusAt, clamp } from './geometry.js';
+import { Renderer } from './render.js';
+import { DeckAudio, detectBPM, readTags } from './audio.js';
+
+const api = window.svirac || null;          // Electron most (preload)
+const params = new URLSearchParams(location.search);
+const DECK = params.get('deck') || '1';
+const KEY = (k) => `svirac.${DECK}.${k}`;
+if (!api) document.body.classList.add('browser');
+
+// ---------------- postavke ----------------
+const DEFAULTS = {
+  volume: 0.9, startTime: 0.25, brakeTime: 0.35, releaseTime: 0.09, crackle: 0, tone: 20000,
+  autoplay: true, autonext: true, repeat: false, showRecord: true, hud: false, onTop: false,
+  mains: 100, sink: '', antiSkate: 0,
+};
+const cfg = { ...DEFAULTS, ...safeJSON(localStorage.getItem(KEY('cfg'))) };
+function saveCfg() { localStorage.setItem(KEY('cfg'), JSON.stringify(cfg)); }
+function safeJSON(s) { try { return JSON.parse(s) || {}; } catch { return {}; } }
+
+// ---------------- stanje ----------------
+const S = {
+  power: true, motorOn: false, rpm: 33, x2: true, fader: 0, resetOn: false, reverse: false,
+  targetLight: true, cueUp: false,
+  armPhi: ARM_REST, armLift: 0, armLiftTarget: 0, armAnim: null, needle: false,
+  recordIn: 0, hasTrack: false,
+  rowRev: [0, 0, 0, 0], rowAngles: [0, 0, 0, 0], recAngle: 0,
+  startPressed: false, resetPressed: false, antiSkate: cfg.antiSkate,
+  drag: null,
+};
+const track = { buffer: null, len: 0, sr: 48000, title: '', artist: '', bpm: null, idx: -1 };
+let playlist = [];
+let lastFrame = performance.now();
+
+const canvas = document.getElementById('tt');
+const R = new Renderer(canvas);
+R.strobeHz = cfg.mains;
+R.showRecord = cfg.showRecord;
+const audio = new DeckAudio();
+
+// ---------------- pomoćne ----------------
+const $ = (id) => document.getElementById(id);
+function fmt(sec) {
+  if (!isFinite(sec)) return '0:00';
+  const s = Math.max(0, Math.round(sec)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+}
+let toastT = 0;
+function toast(msg) { const t = $('toast'); t.textContent = msg; t.classList.add('on'); clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove('on'), 1400); }
+function pitchRange() { return S.x2 ? 16 : 8; }
+function pitchPct() { return S.resetOn ? 0 : S.fader * pitchRange(); }
+function speedFactor() { return (S.rpm === 78 ? 78 : S.rpm === 45 ? 45 : RPM_BASE) / RPM_BASE * (1 + pitchPct() / 100); }
+function pitchString() { const p = pitchPct(); return `${p >= 0 ? '+' : '−'}${Math.abs(p).toFixed(2)} %`; }
+
+function pushMotor() {
+  audio.send({
+    type: 'motor', on: S.motorOn, power: S.power,
+    target: speedFactor() * (S.reverse ? -1 : 1),
+    startTime: cfg.startTime, brakeTime: cfg.brakeTime, releaseTime: cfg.releaseTime,
+  });
+}
+
+// ---------------- položaj igle <-> polumjer ----------------
+const REC = G.record;
+function leadInSamples() { return 2 * audio.sampleRate; }
+function radiusForPos(pos) {
+  if (!S.hasTrack || !track.len) return REC.leadIn;
+  if (pos < 0) return REC.leadIn + (-pos / leadInSamples()) * (REC.r - 1 - REC.leadIn);
+  return REC.leadIn - clamp(pos / track.len, 0, 1) * (REC.leadIn - REC.grooveEnd);
+}
+function posForRadius(r) {
+  if (r > REC.leadIn) return -clamp((r - REC.leadIn) / (REC.r - 1 - REC.leadIn), 0, 1) * leadInSamples();
+  return clamp((REC.leadIn - r) / (REC.leadIn - REC.grooveEnd), 0, 1) * track.len;
+}
+function playableRadius() { return S.hasTrack && R.showRecord ? REC.r : G.matR; }
+
+// ---------------- ručka ----------------
+function setNeedle(down, opts = {}) {
+  if (down === S.needle && !opts.force) return;
+  S.needle = down;
+  if (down) {
+    const r = radiusAt(S.armPhi);
+    const pos = S.hasTrack ? posForRadius(r) : 0;
+    audio.send({ type: 'needle', down: true, pos, thump: opts.thump ?? 0.12 });
+  } else audio.send({ type: 'needle', down: false });
+}
+function moveArmTo(phi, dur = 0.8, then) {
+  S.armAnim = { from: S.armPhi, to: phi, t0: performance.now(), dur: dur * 1000, then };
+}
+function cueTo(up) {
+  S.cueUp = up;
+  toast(up ? 'Igla podignuta' : 'Igla se spušta');
+}
+
+function updateArm(dt, st) {
+  // animacija pomicanja
+  if (S.armAnim) {
+    const a = S.armAnim, t = clamp((performance.now() - a.t0) / a.dur, 0, 1);
+    const e = t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
+    S.armPhi = a.from + (a.to - a.from) * e;
+    if (t >= 1) { S.armAnim = null; a.then && a.then(); }
+  }
+  const dragging = S.drag && S.drag.kind === 'arm';
+  const r = radiusAt(S.armPhi);
+  const overRecord = r <= playableRadius() && r > 14;
+  const atRest = Math.abs(S.armPhi - ARM_REST) < 0.004;
+  S.armLiftTarget = (dragging || S.cueUp || S.armAnim) ? 1 : (overRecord ? 0 : (atRest ? 0 : 0.35));
+  const speed = dragging ? 12 : (S.armLiftTarget > S.armLift ? 6 : (S.cueUp === false && S._manualDrop ? 9 : 1.8));
+  S.armLift += clamp(S.armLiftTarget - S.armLift, -speed * dt, speed * dt);
+  if (S.armLift <= 0.001) S._manualDrop = false;
+
+  const contact = overRecord && S.armLift <= 0.001 && !dragging;
+  if (contact && !S.needle) setNeedle(true);
+  else if (!contact && S.needle) setNeedle(false);
+
+  // igla prati brazdu
+  if (S.needle && S.hasTrack) {
+    const rr = radiusForPos(st.pos);
+    S.armPhi = phiForRadius(rr);
+  }
+}
+
+// ---------------- učitavanje ----------------
+const AUDIO_EXT = /\.(mp3|wav|flac|ogg|oga|m4a|aac|opus|webm|wma|aif|aiff)$/i;
+
+async function getBytes(entry) {
+  if (entry.file) return await entry.file.arrayBuffer();
+  if (entry.path && api) { const u8 = await api.readFile(entry.path); return u8.buffer.slice(u8.byteOffset, u8.byteOffset + u8.byteLength); }
+  throw new Error('Datoteka nije dostupna');
+}
+
+let loadSeq = 0;
+async function loadIndex(i, opts = {}) {
+  if (i < 0 || i >= playlist.length) return;
+  const entry = playlist[i], seq = ++loadSeq;
+  toast(`Učitavam: ${entry.name}`);
+  try {
+    await audio.ready; audio.resume();
+    const bytes = await getBytes(entry);
+    const tags = readTags(bytes, entry.name);
+    const buf = await audio.decode(bytes);
+    if (seq !== loadSeq) return;
+    // podigni iglu, zamijeni ploču
+    if (S.needle) setNeedle(false);
+    S.cueUp = false;
+    track.buffer = buf; track.len = buf.length; track.sr = buf.sampleRate; track.idx = i;
+    track.title = tags.title || entry.name; track.artist = tags.artist || '';
+    track.bpm = null;
+    entry.title = track.title; entry.artist = track.artist; entry.duration = buf.duration;
+    audio.load(buf, -leadInSamples());
+    S.hasTrack = true; S.recordIn = 0;
+    let cover = null;
+    if (tags.picture) { try { cover = await createImageBitmap(tags.picture); } catch { cover = null; } }
+    const seed = [...entry.name].reduce((a, ch) => (a * 31 + ch.charCodeAt(0)) >>> 0, 7);
+    const info = { title: track.title, artist: track.artist, cover, seed, hue: seed % 360, bpm: null };
+    R.setRecord(info);
+    renderPlaylist(); updateNow();
+    if (cfg.autoplay || opts.autoplay) {
+      S.motorOn = true; pushMotor();
+      const target = phiForRadius(REC.r - 4);
+      S.cueUp = true;
+      moveArmTo(target, opts.fast ? 0.5 : 0.9, () => { S.cueUp = false; });
+    } else {
+      // ručka natrag na naslon
+      if (Math.abs(S.armPhi - ARM_REST) > 0.01) moveArmTo(ARM_REST, 0.7);
+    }
+    // BPM u pozadini
+    setTimeout(() => {
+      if (seq !== loadSeq) return;
+      track.bpm = detectBPM(buf);
+      entry.bpm = track.bpm;
+      if (track.bpm) { info.bpm = track.bpm; R.setRecord(info); }
+      updateNow(); renderPlaylist(); savePlaylist();
+    }, 60);
+    savePlaylist();
+  } catch (e) {
+    console.error(e);
+    toast(`Ne mogu učitati: ${entry.name}`);
+  }
+}
+
+function addEntries(list, playFirst) {
+  const start = playlist.length;
+  for (const e of list) playlist.push(e);
+  renderPlaylist(); savePlaylist();
+  if (list.length && (playFirst || !S.hasTrack)) loadIndex(start);
+}
+function addFiles(files, playFirst) {
+  const list = [...files].filter((f) => AUDIO_EXT.test(f.name) || (f.type || '').startsWith('audio/')).map((f) => {
+    let path = null;
+    try { path = api && api.pathForFile ? api.pathForFile(f) : null; } catch { path = null; }
+    return { name: f.name, file: f, path };
+  });
+  if (!list.length) { toast('Nema glazbenih datoteka'); return; }
+  addEntries(list, playFirst);
+}
+function addPaths(paths, playFirst) {
+  const list = paths.filter((p) => AUDIO_EXT.test(p)).map((p) => ({ name: p.replace(/^.*[\\/]/, ''), path: p }));
+  if (list.length) addEntries(list, playFirst);
+}
+function savePlaylist() {
+  if (!api) return;
+  const data = playlist.filter((e) => e.path).map(({ name, path, title, artist, duration, bpm }) => ({ name, path, title, artist, duration, bpm }));
+  localStorage.setItem(KEY('playlist'), JSON.stringify({ items: data, idx: track.idx }));
+}
+async function openFiles() {
+  if (api) { const p = await api.openFiles(); if (p && p.length) addPaths(p, true); }
+  else $('fileInput').click();
+}
+async function openFolder() {
+  if (api) { const p = await api.openFolder(); if (p && p.length) addPaths(p, true); else if (p) toast('U mapi nema glazbe'); }
+  else $('fileInput').click();
+}
+function next(dir = 1, autoplay) {
+  if (!playlist.length) return;
+  let i = track.idx + dir;
+  if (i >= playlist.length) { if (cfg.repeat) i = 0; else return; }
+  if (i < 0) i = cfg.repeat ? playlist.length - 1 : 0;
+  loadIndex(i, { autoplay, fast: true });
+}
+audio.onEnd = () => {
+  if (cfg.autonext && (track.idx + 1 < playlist.length || cfg.repeat)) { next(1, true); return; }
+  // kraj popisa: ručka se vraća na naslon (kao "auto-return"), motor staje
+  setTimeout(() => {
+    if (!S.needle || S.drag) return;
+    S.cueUp = true;
+    moveArmTo(ARM_REST, 1.2, () => { S.cueUp = false; S.motorOn = false; pushMotor(); });
+  }, 1500);
+};
+
+// ---------------- ploča (drawer) ----------------
+function renderPlaylist() {
+  const ol = $('playlist');
+  ol.innerHTML = '';
+  if (!playlist.length) {
+    const li = document.createElement('li'); li.className = 'empty';
+    li.textContent = 'Popis je prazan – povuci glazbu na gramofon';
+    ol.appendChild(li); return;
+  }
+  playlist.forEach((e, i) => {
+    const li = document.createElement('li');
+    if (i === track.idx) li.className = 'cur';
+    const n = document.createElement('span'); n.className = 'n'; n.textContent = i + 1;
+    const tt = document.createElement('span'); tt.className = 'tt';
+    tt.textContent = e.title || e.name;
+    if (e.artist) { const sm = document.createElement('small'); sm.textContent = ` — ${e.artist}`; tt.appendChild(sm); }
+    const d = document.createElement('span'); d.className = 'd';
+    d.textContent = (e.bpm ? `${e.bpm} · ` : '') + (e.duration ? fmt(e.duration) : '');
+    const del = document.createElement('button'); del.className = 'del'; del.textContent = '✕'; del.title = 'Ukloni';
+    del.onclick = (ev) => {
+      ev.stopPropagation();
+      playlist.splice(i, 1);
+      if (track.idx === i) track.idx = -1; else if (track.idx > i) track.idx--;
+      renderPlaylist(); savePlaylist();
+    };
+    li.append(n, tt, d, del);
+    li.ondblclick = () => loadIndex(i);
+    ol.appendChild(li);
+  });
+}
+function updateNow() {
+  $('nowTitle').textContent = S.hasTrack ? track.title : 'Nema ploče';
+  $('nowArtist').textContent = S.hasTrack ? (track.artist || ' ') : 'Povuci glazbu na gramofon ili otvori datoteke';
+  $('hudTitle').textContent = S.hasTrack ? (track.artist ? `${track.artist} — ${track.title}` : track.title) : 'Nema ploče';
+}
+function toggleDrawer(force) {
+  const d = $('drawer');
+  const open = force ?? !d.classList.contains('open');
+  d.classList.toggle('open', open);
+  d.setAttribute('aria-hidden', String(!open));
+}
+
+// ---------------- postavke UI ----------------
+function bindRange(id, key, fmtv, apply) {
+  const el = $(id), out = $('v' + id.slice(1));
+  el.value = cfg[key]; out.textContent = fmtv(cfg[key]);
+  el.oninput = () => { cfg[key] = parseFloat(el.value); out.textContent = fmtv(cfg[key]); apply && apply(); saveCfg(); };
+}
+function bindCheck(id, key, apply) {
+  const el = $(id); el.checked = !!cfg[key];
+  el.onchange = () => { cfg[key] = el.checked; apply && apply(); saveCfg(); };
+}
+function syncSettingsUI() {
+  ['sVol:volume', 'sCrackle:crackle'].forEach((p) => { const [id, k] = p.split(':'); $(id).value = cfg[k]; });
+  $('vVol').textContent = Math.round(cfg.volume * 100) + '%';
+  $('vCrackle').textContent = Math.round(cfg.crackle * 100) + '%';
+}
+function applyVolume() { audio.send({ type: 'gain', value: cfg.volume }); }
+function applyCrackle() { audio.send({ type: 'crackle', value: cfg.crackle }); S.antiSkate = cfg.crackle * 3; }
+function applyTone() { if (audio.tone) audio.tone.frequency.value = cfg.tone; }
+
+bindRange('sVol', 'volume', (v) => Math.round(v * 100) + '%', applyVolume);
+bindRange('sStart', 'startTime', (v) => v.toFixed(2) + ' s', pushMotor);
+bindRange('sBrake', 'brakeTime', (v) => v.toFixed(2) + ' s', pushMotor);
+bindRange('sRelease', 'releaseTime', (v) => Math.round(v * 1000) + ' ms', pushMotor);
+bindRange('sCrackle', 'crackle', (v) => Math.round(v * 100) + '%', applyCrackle);
+bindRange('sTone', 'tone', (v) => (v >= 20000 ? 'off' : (v / 1000).toFixed(1) + 'k'), applyTone);
+bindCheck('cAutoplay', 'autoplay');
+bindCheck('cAutonext', 'autonext');
+bindCheck('cRepeat', 'repeat');
+bindCheck('cRecord', 'showRecord', () => { R.showRecord = cfg.showRecord; });
+bindCheck('cHud', 'hud', () => { $('hud').hidden = !cfg.hud; });
+bindCheck('cTop', 'onTop', () => api && api.win('top', cfg.onTop));
+$('hud').hidden = !cfg.hud;
+$('sMains').value = String(cfg.mains);
+$('sMains').onchange = () => { cfg.mains = +$('sMains').value; R.strobeHz = cfg.mains; R.build(); saveCfg(); };
+$('sSink').onchange = async () => { cfg.sink = $('sSink').value; await audio.setSink(cfg.sink); saveCfg(); };
+async function listSinks() {
+  try {
+    const devs = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === 'audiooutput');
+    const sel = $('sSink'); sel.innerHTML = '<option value="">Zadani uređaj</option>';
+    devs.forEach((d) => { if (d.deviceId === 'default') return; const o = document.createElement('option'); o.value = d.deviceId; o.textContent = d.label || `Izlaz ${sel.length}`; sel.appendChild(o); });
+    sel.value = cfg.sink || '';
+  } catch { /* nema popisa */ }
+}
+$('bOpen').onclick = openFiles;
+$('bFolder').onclick = openFolder;
+$('bPrev').onclick = () => next(-1);
+$('bNext').onclick = () => next(1);
+$('bNewDeck').onclick = () => api ? api.win('new-deck') : window.open(`index.html?deck=${+DECK + 1}`, '_blank');
+$('drawerClose').onclick = () => toggleDrawer(false);
+$('fileInput').onchange = (e) => { addFiles(e.target.files); e.target.value = ''; };
+document.querySelector('.meter .bar').onclick = (e) => {
+  if (!S.hasTrack) return;
+  const f = e.offsetX / e.currentTarget.clientWidth;
+  seekTo(f * track.len);
+};
+document.querySelectorAll('#winctl button').forEach((b) => (b.onclick = () => api && api.win(b.dataset.win)));
+if (api) $('winctl').hidden = false;
+
+function seekTo(pos) {
+  pos = clamp(pos, 0, track.len);
+  if (S.needle) audio.send({ type: 'seek', pos });
+  else S.armPhi = phiForRadius(radiusForPos(pos));
+  audio.stat = { ...audio.stat, pos };
+}
+
+// ---------------- kontrole ----------------
+function pressStart(shift) {
+  audio.resume();
+  if (!S.power) { toast('Uključi napajanje (gumb dolje lijevo)'); return; }
+  if (shift) { S.reverse = !S.reverse; if (!S.motorOn) S.motorOn = true; toast(S.reverse ? 'Sviranje unatrag' : 'Sviranje naprijed'); }
+  else S.motorOn = !S.motorOn;
+  pushMotor();
+}
+function setRpm(r) { S.rpm = r; pushMotor(); toast(`${r === 33 ? '33⅓' : r} okr/min`); }
+function setFader(f, silent) {
+  S.fader = clamp(f, -1, 1);
+  if (Math.abs(S.fader) < 0.006) S.fader = 0;
+  pushMotor();
+  if (!silent) toast(`Pitch ${pitchString()}${track.bpm ? ` · ${(track.bpm * speedFactor()).toFixed(1)} BPM` : ''}`);
+}
+function togglePower() {
+  S.power = !S.power;
+  if (!S.power) S.motorOn = false;
+  pushMotor(); toast(S.power ? 'Uključeno' : 'Isključeno');
+}
+function setVolume(v) { cfg.volume = clamp(v, 0, 1.2); applyVolume(); syncSettingsUI(); saveCfg(); toast(`Glasnoća ${Math.round(cfg.volume * 100)}%`); }
+
+// ---------------- crtanje / petlja ----------------
+function layout() {
+  const st = $('stage'), W = st.clientWidth, H = st.clientHeight;
+  const ar = G.view.w / G.view.h;
+  let w = W, h = W / ar;
+  if (h > H) { h = H; w = H * ar; }
+  canvas.style.width = `${Math.floor(w)}px`; canvas.style.height = `${Math.floor(h)}px`;
+  const dpr = window.devicePixelRatio || 1;
+  R.resize(Math.round(Math.floor(w) * dpr), Math.round(Math.floor(h) * dpr));
+}
+
+function strobe(dt, st) {
+  if (!S.power) { for (let i = 0; i < 4; i++) S.rowAngles[i] = st.platRev * TAU; return; }
+  const f = cfg.mains;
+  G.strobeRows.forEach((row, i) => {
+    const N = R.rowCount(row), sp = 1 / N;
+    const adv = (st.motorVel / 1.8) / f;            // okretaja po bljesku
+    let w = adv / sp; w = (w - Math.round(w)) * sp;   // aliasing
+    S.rowRev[i] += w * f * dt;
+    S.rowAngles[i] = (S.rowRev[i] % 1) * TAU;
+  });
+}
+
+let scratchKeys = 0;
+function loop(now) {
+  const dt = Math.min(0.05, (now - lastFrame) / 1000); lastFrame = now;
+  const st = audio.now();
+  // tipkovnički scratch
+  if (S.drag && S.drag.kind === 'keys') {
+    S.drag.target += scratchKeys * dt * 0.9;
+    audio.send({ type: 'scratch', rev: S.drag.target });
+  }
+  S.recAngle = (st.recRev % 1) * TAU;
+  strobe(dt, st);
+  updateArm(dt, st);
+  if (S.hasTrack && S.recordIn < 1) S.recordIn = Math.min(1, S.recordIn + dt * 2.2);
+  R.frame({
+    ...S, rowAngles: S.rowAngles, recAngle: S.recAngle, armPhi: S.armPhi, armLift: S.armLift,
+    pitchZero: S.resetOn || S.fader === 0, rpm: S.rpm, antiSkate: S.antiSkate,
+  });
+  // info
+  if (S.hasTrack) {
+    const el = Math.max(0, st.pos) / audio.sampleRate, tot = track.len / audio.sampleRate;
+    const p = clamp(el / tot, 0, 1);
+    if (frameCount++ % 6 === 0) {
+      $('progress').style.width = `${p * 100}%`;
+      $('tElapsed').textContent = fmt(el); $('tRemain').textContent = '-' + fmt(tot - el);
+      const bpmNow = track.bpm ? (track.bpm * speedFactor()).toFixed(1) : '—';
+      $('tBpm').textContent = `${bpmNow} BPM · ${pitchString()}`;
+      $('hudTime').textContent = `${fmt(el)} / ${fmt(tot)}`;
+      $('hudPitch').textContent = pitchString();
+      $('hudBpm').textContent = `${bpmNow} BPM`;
+    }
+  }
+  requestAnimationFrame(loop);
+}
+let frameCount = 0;
+
+// ---------------- hit test ----------------
+const hitCtx = document.createElement('canvas').getContext('2d');
+const tubePath = R.armTubePath();
+function toWorld(e) {
+  const r = canvas.getBoundingClientRect();
+  return { x: G.view.x + (e.clientX - r.left) / r.width * G.view.w, y: G.view.y + (e.clientY - r.top) / r.height * G.view.h };
+}
+function inRect(p, b, pad = 0) { return p.x >= b.x - pad && p.x <= b.x + b.w + pad && p.y >= b.y - pad && p.y <= b.y + b.h + pad; }
+function inCirc(p, c, r) { return Math.hypot(p.x - c.x, p.y - c.y) <= r; }
+function distSeg(p, a, b) {
+  const dx = b.x - a.x, dy = b.y - a.y, t = clamp(((p.x - a.x) * dx + (p.y - a.y) * dy) / (dx * dx + dy * dy), 0, 1);
+  return Math.hypot(p.x - a.x - t * dx, p.y - a.y - t * dy);
+}
+function armLocal(p) {
+  const P = G.arm.pivot, a = -(S.armPhi - ARM_REST), c = Math.cos(a), s = Math.sin(a);
+  const dx = p.x - P.x, dy = p.y - P.y;
+  return { x: P.x + dx * c - dy * s, y: P.y + dx * s + dy * c };
+}
+function hit(p) {
+  const q = armLocal(p);
+  // glava zvučnice / podizač
+  if (distSeg(q, { x: 1424, y: 1100 }, { x: 1325, y: 1276 }) < 40 || distSeg(q, { x: 1395, y: 1200 }, { x: 1458, y: 1243 }) < 12) return 'head';
+  if (inRect(q, { x: 1437, y: 165, w: 122, h: 140 })) return 'counterweight';
+  hitCtx.lineWidth = 30;
+  if (hitCtx.isPointInStroke(tubePath, q.x, q.y)) return 'tube';
+  if (distSeg(p, G.cueLever, { x: G.cueLever.x2, y: G.cueLever.y2 }) < 14) return 'cue';
+  if (inCirc(p, G.antiSkate, G.antiSkate.r)) return 'antiskate';
+  if (inCirc(p, G.lockKnob, G.lockKnob.r + 4)) return 'lock';
+  if (inRect(p, G.startStop)) return 'start';
+  const sp = G.speed;
+  if (inRect(p, { x: sp.x, y: sp.y, w: sp.w / 2, h: sp.h })) return 'rpm33';
+  if (inRect(p, { x: sp.x + sp.w / 2, y: sp.y, w: sp.w / 2, h: sp.h })) return 'rpm45';
+  if (inCirc(p, G.power, G.power.r + 4)) return 'power';
+  if (inCirc(p, G.targetLight, G.targetLight.r + 5)) return 'target';
+  if (inRect(p, G.x2)) return 'x2';
+  if (inCirc(p, G.reset, G.reset.r + 3)) return 'reset';
+  const P = G.pitch;
+  if (inRect(p, P.frame, 6) || inRect(p, { x: P.cx - P.knobW / 2, y: P.zeroY + S.fader * P.travel - P.knobH / 2, w: P.knobW, h: P.knobH })) return 'pitch';
+  if (inCirc(p, G.adapter45, G.adapter45.r)) return 'adapter';
+  if (inRect(p, G.plaque) || inRect(p, { x: G.nameplate.x, y: G.nameplate.y, w: 280, h: 48 })) return 'plaque';
+  const d = Math.hypot(p.x - G.C.x, p.y - G.C.y);
+  if (d < 16) return 'spindle';
+  if (d <= playableRadius()) return 'record';
+  if (d <= G.platterR) return 'rim';
+  if (inCirc(p, G.armBase, G.armBase.r)) return 'armbase';
+  return 'body';
+}
+const TIPS = {
+  head: '<b>Glava zvučnice</b><br>Povuci da postaviš iglu na ploču',
+  tube: '<b>Ručka (S-oblik)</b><br>Povuci da pomakneš iglu',
+  counterweight: '<b>Protuuteg</b><br>Kotačić – glasnoća',
+  cue: '<b>Ručica za podizanje (cue)</b><br>Klik – podigni / spusti iglu (Q)',
+  antiskate: '<b>Anti-skating</b><br>Kotačić – pucketanje vinila',
+  lock: '<b>Zaključavanje visine</b>',
+  start: '<b>START · STOP</b><br>Shift+klik – unatrag (R)',
+  rpm33: '<b>33⅓ okr/min</b> (3)', rpm45: '<b>45 okr/min</b> (4)<br>Shift+klik – 78 okr/min',
+  power: '<b>Napajanje</b> OFF / ON', target: '<b>Ciljno svjetlo</b> (L)',
+  x2: '<b>×2</b> – pitch raspon ±8% / ±16% (X)', reset: '<b>RESET</b> – pitch na 0% (quartz lock)',
+  pitch: '<b>Pitch</b><br>Povuci · kotačić fino · dvoklik = 0',
+  adapter: '<b>Adapter 45</b><br>Klik – otvori glazbu (O)', plaque: '<b>Popis i postavke</b> (P)',
+  record: '<b>Ploča</b><br>Povuci – scratch · kotačić – nudge', rim: '<b>Rub tanjura</b><br>Drži – koči prstom',
+};
+
+// ---------------- pokazivač ----------------
+let tipTimer = 0, lastHover = '';
+function showTip(kind, e) {
+  const t = $('tip');
+  if (!TIPS[kind]) { t.classList.remove('on'); return; }
+  t.innerHTML = TIPS[kind];
+  t.style.left = `${Math.min(window.innerWidth - 270, e.clientX + 14)}px`;
+  t.style.top = `${Math.min(window.innerHeight - 60, e.clientY + 16)}px`;
+  t.classList.add('on');
+}
+const CURSORS = { head: 'grab', tube: 'grab', record: 'grab', body: 'default', armbase: 'default', spindle: 'default', rim: 'pointer', pitch: 'ns-resize' };
+
+canvas.addEventListener('pointermove', (e) => {
+  const p = toWorld(e);
+  if (S.drag) { dragMove(p, e); return; }
+  const k = hit(p);
+  canvas.style.cursor = CURSORS[k] || 'pointer';
+  if (k !== lastHover) { lastHover = k; $('tip').classList.remove('on'); clearTimeout(tipTimer); tipTimer = setTimeout(() => showTip(k, e), 650); }
+});
+canvas.addEventListener('pointerleave', () => { clearTimeout(tipTimer); $('tip').classList.remove('on'); lastHover = ''; });
+
+canvas.addEventListener('pointerdown', (e) => {
+  if (e.button === 2) return;
+  hideMenu();
+  audio.resume();
+  clearTimeout(tipTimer); $('tip').classList.remove('on');
+  const p = toWorld(e), k = hit(p);
+  canvas.setPointerCapture(e.pointerId);
+  const st = audio.now();
+  switch (k) {
+    case 'head': case 'tube': {
+      const P = G.arm.pivot;
+      S.armAnim = null;
+      S.drag = { kind: 'arm', off: Math.atan2(p.y - P.y, p.x - P.x) - S.armPhi };
+      canvas.style.cursor = 'grabbing';
+      break;
+    }
+    case 'record': {
+      const a = Math.atan2(p.y - G.C.y, p.x - G.C.x);
+      S.drag = { kind: 'record', last: a, target: st.recRev };
+      audio.send({ type: 'hold', on: true });
+      canvas.style.cursor = 'grabbing';
+      break;
+    }
+    case 'rim': S.drag = { kind: 'rim' }; audio.send({ type: 'rim', amount: 0.6 }); break;
+    case 'pitch': {
+      const ky = G.pitch.zeroY + S.fader * G.pitch.travel;
+      const onKnob = Math.abs(p.y - ky) < G.pitch.knobH / 2;
+      S.drag = { kind: 'pitch', off: onKnob ? p.y - ky : 0 };
+      if (!onKnob) setFader((p.y - G.pitch.zeroY) / G.pitch.travel);
+      break;
+    }
+    case 'start': S.startPressed = true; pressStart(e.shiftKey); S.drag = { kind: 'btn' }; break;
+    case 'rpm33': if (S.power) setRpm(33); break;
+    case 'rpm45': if (S.power) setRpm(e.shiftKey ? 78 : 45); break;
+    case 'power': togglePower(); break;
+    case 'target': S.targetLight = !S.targetLight; break;
+    case 'x2': if (S.power) { S.x2 = !S.x2; pushMotor(); toast(`Pitch raspon ±${pitchRange()}%`); } break;
+    case 'reset': if (S.power) { S.resetPressed = true; S.resetOn = !S.resetOn; pushMotor(); toast(S.resetOn ? 'Pitch reset – 0% (quartz lock)' : `Pitch ${pitchString()}`); S.drag = { kind: 'btn' }; } break;
+    case 'cue': cueTo(!S.cueUp); break;
+    case 'adapter': openFiles(); break;
+    case 'plaque': toggleDrawer(); break;
+    case 'body': case 'armbase': case 'lock': case 'spindle':
+      if (api) { S.drag = { kind: 'window' }; api.dragStart(); }
+      break;
+  }
+});
+
+function dragMove(p, e) {
+  const d = S.drag;
+  if (d.kind === 'arm') {
+    const P = G.arm.pivot;
+    let phi = Math.atan2(p.y - P.y, p.x - P.x) - d.off;
+    S.armPhi = clamp(phi, ARM_REST, PHI_MAX);
+  } else if (d.kind === 'record') {
+    const a = Math.atan2(p.y - G.C.y, p.x - G.C.x);
+    let da = a - d.last; if (da > Math.PI) da -= TAU; if (da < -Math.PI) da += TAU;
+    d.last = a; d.target += da / TAU;
+    audio.send({ type: 'scratch', rev: d.target });
+  } else if (d.kind === 'pitch') {
+    setFader((p.y - d.off - G.pitch.zeroY) / G.pitch.travel);
+  }
+}
+function endDrag() {
+  const d = S.drag; if (!d) return;
+  S.drag = null;
+  if (d.kind === 'record' || d.kind === 'keys') audio.send({ type: 'hold', on: false });
+  if (d.kind === 'rim') audio.send({ type: 'rim', amount: 0 });
+  if (d.kind === 'window' && api) api.dragEnd();
+  if (d.kind === 'arm') {
+    const r = radiusAt(S.armPhi);
+    if (r > playableRadius()) {
+      // izvan ploče: natrag na naslon
+      if (r < G.platterR + 40) moveArmTo(ARM_REST, 0.5);
+    } else { S.cueUp = false; S._manualDrop = true; }
+  }
+  S.startPressed = false; S.resetPressed = false;
+}
+canvas.addEventListener('pointerup', endDrag);
+canvas.addEventListener('pointercancel', endDrag);
+canvas.addEventListener('dblclick', (e) => { if (hit(toWorld(e)) === 'pitch') setFader(0); });
+
+canvas.addEventListener('wheel', (e) => {
+  e.preventDefault();
+  const p = toWorld(e), k = hit(p), dir = e.deltaY < 0 ? 1 : -1;
+  if (k === 'record' || k === 'rim') { audio.send({ type: 'bend', amount: dir * 0.04 }); }
+  else if (k === 'pitch') setFader(S.fader - dir * (e.shiftKey ? 0.01 : 0.05 / pitchRange()) * (e.shiftKey ? 1 : 1));
+  else if (k === 'counterweight' || k === 'armbase') setVolume(cfg.volume + dir * 0.03);
+  else if (k === 'antiskate') { cfg.crackle = clamp(cfg.crackle + dir * 0.05, 0, 1); applyCrackle(); syncSettingsUI(); saveCfg(); toast(`Pucketanje vinila ${Math.round(cfg.crackle * 100)}%`); }
+}, { passive: false });
+
+// ---------------- desni klik izbornik ----------------
+function menuItems() {
+  return [
+    ['Otvori datoteke…', 'O', openFiles], ['Otvori mapu…', '', openFolder],
+    ['Sljedeća', 'N', () => next(1)], ['Prethodna', 'B', () => next(-1)], null,
+    [S.motorOn ? 'Zaustavi' : 'Pokreni', 'Razmak', () => pressStart(false)],
+    [S.reverse ? 'Sviraj naprijed' : 'Sviraj unatrag', 'R', () => pressStart(true)],
+    [S.cueUp ? 'Spusti iglu' : 'Podigni iglu', 'Q', () => cueTo(!S.cueUp)],
+    ['Ručka na naslon', '', () => { S.cueUp = false; moveArmTo(ARM_REST, 0.6); }], null,
+    ['Popis i postavke', 'P', () => toggleDrawer()],
+    [cfg.hud ? 'Sakrij info traku' : 'Prikaži info traku', 'H', toggleHud],
+    ...(api ? [null, ['Veličina: mala', '', () => api.win('size', 800)], ['Veličina: srednja', '', () => api.win('size', 1100)],
+      ['Veličina: velika', '', () => api.win('size', 1500)], ['Puni zaslon', 'F11', () => api.win('fullscreen')],
+      ['Novi gramofon', 'Ctrl+N', () => api.win('new-deck')], null, ['Zatvori', 'Alt+F4', () => api.win('close')]] : []),
+  ];
+}
+function showMenu(x, y) {
+  const m = $('menu'); m.innerHTML = '';
+  for (const it of menuItems()) {
+    if (!it) { m.appendChild(document.createElement('hr')); continue; }
+    const d = document.createElement('div'); d.className = 'i';
+    d.innerHTML = `<b style="font-weight:400"></b><span></span>`;
+    d.firstChild.textContent = it[0]; d.lastChild.textContent = it[1];
+    d.onclick = () => { hideMenu(); it[2](); };
+    m.appendChild(d);
+  }
+  m.hidden = false;
+  const r = m.getBoundingClientRect();
+  m.style.left = `${Math.min(x, window.innerWidth - r.width - 4)}px`;
+  m.style.top = `${Math.min(y, window.innerHeight - r.height - 4)}px`;
+}
+function hideMenu() { $('menu').hidden = true; }
+window.addEventListener('contextmenu', (e) => { e.preventDefault(); if (!e.target.closest('#drawer')) showMenu(e.clientX, e.clientY); });
+window.addEventListener('pointerdown', (e) => { if (!e.target.closest('#menu')) hideMenu(); });
+function toggleHud() { cfg.hud = !cfg.hud; $('cHud').checked = cfg.hud; $('hud').hidden = !cfg.hud; saveCfg(); }
+
+// ---------------- tipkovnica ----------------
+window.addEventListener('keydown', (e) => {
+  if (e.target.closest && e.target.closest('input, select, textarea')) return;
+  audio.resume();
+  const k = e.key;
+  if (e.ctrlKey && (k === 'n' || k === 'N')) { e.preventDefault(); $('bNewDeck').click(); return; }
+  if (e.ctrlKey && (k === 'o' || k === 'O')) { e.preventDefault(); openFiles(); return; }
+  if (e.repeat && !['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', '+', '-', '='].includes(k)) return;
+  switch (k) {
+    case ' ': e.preventDefault(); pressStart(false); break;
+    case 'r': case 'R': pressStart(true); break;
+    case '3': setRpm(33); break;
+    case '4': setRpm(45); break;
+    case '7': setRpm(78); break;
+    case 'ArrowUp': e.preventDefault(); setFader(S.fader + (e.shiftKey ? 1 : 0.1) / pitchRange()); break;
+    case 'ArrowDown': e.preventDefault(); setFader(S.fader - (e.shiftKey ? 1 : 0.1) / pitchRange()); break;
+    case 'ArrowLeft': case 'ArrowRight': {
+      e.preventDefault();
+      const dir = k === 'ArrowRight' ? 1 : -1;
+      if (e.shiftKey && S.hasTrack) seekTo(audio.now().pos + dir * 10 * audio.sampleRate);
+      else audio.send({ type: 'bend', amount: dir * 0.03 });
+      break;
+    }
+    case '0': S.resetOn = !S.resetOn; pushMotor(); toast(S.resetOn ? 'Pitch reset – 0%' : `Pitch ${pitchString()}`); break;
+    case 'x': case 'X': S.x2 = !S.x2; pushMotor(); toast(`Pitch raspon ±${pitchRange()}%`); break;
+    case 'q': case 'Q': cueTo(!S.cueUp); break;
+    case 'l': case 'L': S.targetLight = !S.targetLight; break;
+    case 'o': case 'O': openFiles(); break;
+    case 'n': case 'N': next(1); break;
+    case 'b': case 'B': next(-1); break;
+    case 'p': case 'P': toggleDrawer(); break;
+    case 'h': case 'H': toggleHud(); break;
+    case '+': case '=': setVolume(cfg.volume + 0.05); break;
+    case '-': setVolume(cfg.volume - 0.05); break;
+    case 'z': case 'Z': case 'c': case 'C': {
+      const dir = (k === 'c' || k === 'C') ? 1 : -1;
+      if (!S.drag) { S.drag = { kind: 'keys', target: audio.now().recRev }; audio.send({ type: 'hold', on: true }); }
+      scratchKeys = dir;
+      break;
+    }
+    case 'F11': if (api) { e.preventDefault(); api.win('fullscreen'); } break;
+    case 'Escape': hideMenu(); toggleDrawer(false); break;
+  }
+});
+window.addEventListener('keyup', (e) => {
+  if (['z', 'Z', 'c', 'C'].includes(e.key) && S.drag && S.drag.kind === 'keys') { scratchKeys = 0; endDrag(); }
+});
+
+// ---------------- povuci i ispusti ----------------
+window.addEventListener('dragover', (e) => { e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; });
+window.addEventListener('drop', (e) => {
+  e.preventDefault();
+  const files = [...(e.dataTransfer.files || [])];
+  if (files.length) addFiles(files, true);
+});
+
+// ---------------- start ----------------
+async function boot() {
+  try { await document.fonts.load('800 40px SvBrand'); await document.fonts.load('400 20px SvScript'); await document.fonts.load('500 12px SvCond'); await document.fonts.load('600 12px SvCond'); } catch { /* fallback */ }
+  layout();
+  window.addEventListener('resize', layout);
+  await audio.ready;
+  if (cfg.sink) audio.setSink(cfg.sink);
+  pushMotor(); applyVolume(); applyCrackle(); applyTone();
+  listSinks();
+  if (navigator.mediaDevices) navigator.mediaDevices.addEventListener?.('devicechange', listSinks);
+  renderPlaylist();
+  if (api) {
+    const saved = safeJSON(localStorage.getItem(KEY('playlist')));
+    if (saved.items && saved.items.length) {
+      playlist = saved.items; renderPlaylist();
+      if (saved.idx >= 0 && saved.idx < playlist.length) {
+        const ap = cfg.autoplay; cfg.autoplay = false;
+        await loadIndex(saved.idx); cfg.autoplay = ap;
+      }
+    }
+    api.onOpenPaths((paths) => addPaths(paths, true));
+    if (cfg.onTop) api.win('top', true);
+  }
+  requestAnimationFrame(loop);
+}
+boot();
+
+// za testiranje iz konzole
+window.__svirac = { S, cfg, track, audio, R, loadIndex, addEntries, pressStart, setFader, cueTo, moveArmTo, seekTo, phiForRadius, stylusAt };

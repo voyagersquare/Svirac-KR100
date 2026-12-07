@@ -59,7 +59,9 @@ function fmt(sec) {
   const s = Math.max(0, Math.round(sec)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
 }
 let toastT = 0, toastLock = 0;
+const toastLog = [];
 function toast(msg, ms = 1400, important = false) {
+  toastLog.push(msg); if (toastLog.length > 40) toastLog.shift();
   if (!important && performance.now() < toastLock) return;
   if (important) toastLock = performance.now() + ms;
   const t = $('toast'); t.textContent = msg; t.classList.add('on'); clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove('on'), ms);
@@ -164,13 +166,20 @@ async function loadRecord(spec, opts = {}) {
   const seq = ++loadSeq;
   try {
     await audio.ready; audio.resume();
-    const parts = [];
+    const parts = [], failed = [];
     for (let n = 0; n < idxs.length; n++) {
       const e = slots[idxs[n]];
       toast(spec.type === 'single' ? `Stavljam singlicu: ${e.title || e.name}` : `Prešam stranu ${spec.side}: pjesma ${n + 1}/${idxs.length}`, 4000);
-      const bytes = await getBytes(e);
-      const tags = readTags(bytes, e.name);
-      const buf = await audio.decode(bytes);
+      let bytes, tags, buf;
+      try {
+        bytes = await getBytes(e);
+        tags = readTags(bytes, e.name);
+        buf = await audio.decode(bytes);
+      } catch (err) {
+        console.error('Ne mogu pročitati', e.name, err);
+        failed.push(`${e.name} (${err && err.message ? err.message : err})`);
+        continue;
+      }
       if (seq !== loadSeq) return;
       e.title = tags.title || e.name; e.artist = tags.artist || ''; e.duration = buf.duration;
       const beat = detectBPM(buf);
@@ -193,7 +202,8 @@ async function loadRecord(spec, opts = {}) {
     });
     const peaks = computePeaks({ sampleRate: sr, length: total, numberOfChannels: 2, getChannelData: (ch) => (ch ? Rc : L) });
 
-    // zamijeni ploču na tanjuru
+    if (!parts.length) throw new Error(failed.length ? `ne mogu pročitati ${failed.join(', ')}` : 'nema pjesama');
+        // zamijeni ploču na tanjuru
     if (S.needle) setNeedle(false);
     S.cueUp = false;
     REC = RECORDS[spec.type];
@@ -213,7 +223,8 @@ async function loadRecord(spec, opts = {}) {
       cover: parts[0].cover, bpm: spec.type === 'single' ? segs[0].bpm : null,
     });
     updateCurrent(0);
-    toast(spec.type === 'single' ? `Singlica · 45 okr/min` : `LP · strana ${spec.side} · ${segs.length} ${segs.length === 1 ? 'pjesma' : segs.length < 5 ? 'pjesme' : 'pjesama'}`, 1800, true);
+    if (failed.length) toast(`Preskočeno (ne mogu pročitati): ${failed.join(', ')}`, 5000, true);
+    else toast(spec.type === 'single' ? `Singlica · 45 okr/min` : `LP · strana ${spec.side} · ${segs.length} ${segs.length === 1 ? 'pjesma' : segs.length < 5 ? 'pjesme' : 'pjesama'}`, 1800, true);
     renderPlaylist();
     if (opts.autoplay ?? cfg.autoplay) {
       S.motorOn = true; pushMotor();
@@ -913,4 +924,4 @@ async function boot() {
 boot();
 
 // za testiranje iz konzole
-window.__svirac = { S, cfg, track, audio, R, loadRecord, addEntries, openAndPlay, flipRecord, next, get slots() { return slots; }, pressStart, setFader, cueTo, moveArmTo, seekTo, phiForRadius, stylusAt };
+window.__svirac = { S, cfg, track, audio, R, toasts: toastLog, loadRecord, addEntries, openAndPlay, flipRecord, next, get slots() { return slots; }, pressStart, setFader, cueTo, moveArmTo, seekTo, phiForRadius, stylusAt };

@@ -56,6 +56,28 @@ jobs:
           Get-Process | Where-Object { $_.Path -eq $exe } | Stop-Process -Force
           Start-Sleep -Seconds 2
 
+          # stvarno učitavanje mp3 datoteka u instaliranom programu (imena s hrvatskim slovima)
+          $m = Join-Path $env:RUNNER_TEMP 'Glazba Čćđ'
+          New-Item -ItemType Directory -Force $m | Out-Null
+          $mp3 = 1..7 | ForEach-Object { $f = Join-Path $m "Izvođač $_ - Pjesma $_.mp3"; Copy-Item test\fixtures\test.mp3 $f; $f }
+          $fail = $false
+          foreach ($t in @(@{ name = 'singlica'; files = @($mp3[0]); type = 'single' }, @{ name = 'LP (7 mp3)'; files = $mp3; type = 'lp' })) {
+            $out = Join-Path $env:RUNNER_TEMP "selftest-$($t.type).json"
+            $env:SVIRAC_SELFTEST = $out
+            $argl = ($t.files | ForEach-Object { "`"$_`"" }) -join ' '
+            $proc = Start-Process $exe -ArgumentList $argl -PassThru
+            if (-not $proc.WaitForExit(180000)) { Get-Process | Where-Object { $_.Path -eq $exe } | Stop-Process -Force; Write-Host "$($t.name): program nije završio" ; $fail = $true; continue }
+            Start-Sleep -Seconds 2
+            if (-not (Test-Path $out)) { Write-Host "$($t.name): nema rezultata"; $fail = $true; continue }
+            $txt = Get-Content $out -Raw -Encoding UTF8
+            Write-Host "---- $($t.name) ----"
+            Write-Host $txt
+            $r = $txt | ConvertFrom-Json
+            if (-not $r.ok -or $r.st.type -ne $t.type) { Write-Host "$($t.name): NE RADI"; $fail = $true } else { Write-Host "$($t.name): OK (učitano za $($r.loadedAt) s, memorija $($r.maxMemMB) MB)" }
+          }
+          Remove-Item Env:\SVIRAC_SELFTEST
+          if ($fail) { throw 'Učitavanje mp3 ne radi' }
+
           # deinstalacija čisti registar
           $dir = Split-Path $exe
           $un = Get-ChildItem $dir -Filter 'Uninstall*.exe' | Select-Object -First 1

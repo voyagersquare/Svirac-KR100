@@ -41,9 +41,40 @@ function createWindow(initialFiles = []) {
   win.loadURL(`app://svirac/index.html?deck=${deckCount}`);
   const wcId = win.webContents.id;
   if (initialFiles.length) initialPaths.set(wcId, initialFiles);
+  if (SELFTEST && deckCount === 1) runSelfTest(win);
   windows.add(win);
   win.on('closed', () => { windows.delete(win); initialPaths.delete(wcId); });
   return win;
+}
+
+// Samotest (samo za automatsku provjeru builda): SVIRAC_SELFTEST=putanja.json
+// zapiše stanje gramofona nakon učitavanja glazbe i zatvori program.
+const SELFTEST = process.env.SVIRAC_SELFTEST;
+function runSelfTest(win) {
+  const log = [];
+  let maxMemMB = 0, loadedAt = null;
+  const t0 = Date.now();
+  win.webContents.on('console-message', (e, level, message) => log.push(`${e.level ?? level}: ${e.message ?? message}`));
+  win.webContents.on('render-process-gone', (_e, d) => log.push(`render-process-gone: ${d.reason}`));
+  const tick = async () => {
+    let st = null;
+    try {
+      st = await win.webContents.executeJavaScript(`(() => { const v = window.__svirac; if (!v) return null; const n = v.audio.now(); const sr = v.audio.sampleRate;
+        return { has: v.S.hasTrack, type: v.track.type, side: v.track.side, title: v.track.title, artist: v.track.artist, segs: v.track.segs.length,
+          lenSec: v.track.len / sr, posSec: n.pos / sr, vel: n.recVel, motor: v.S.motorOn, needle: v.S.needle, rpm: v.S.rpm, sr,
+          filled: v.slots.filter(Boolean).length, toasts: v.toasts.slice() }; })()`);
+    } catch (err) { log.push('executeJavaScript: ' + err.message); }
+    for (const m of app.getAppMetrics()) maxMemMB = Math.max(maxMemMB, Math.round(m.memory.workingSetSize / 1024));
+    if (st && st.has && loadedAt == null) loadedAt = (Date.now() - t0) / 1000;
+    const done = st && st.has && st.posSec > 3 && st.vel > 0.5;
+    if (done || Date.now() - t0 > 120000) {
+      fs.writeFileSync(SELFTEST, JSON.stringify({ ok: !!done, loadedAt, secs: (Date.now() - t0) / 1000, maxMemMB, st, log }, null, 1));
+      app.exit(0);
+      return;
+    }
+    setTimeout(tick, 1000);
+  };
+  win.webContents.once('did-finish-load', () => setTimeout(tick, 1000));
 }
 
 app.on('second-instance', (_e, argv) => {

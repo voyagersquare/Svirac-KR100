@@ -8,17 +8,33 @@
 </head>
 <body>
 <div id="stage">
-  <canvas id="tt"></canvas>
-  <div id="winctl" hidden>
-    <button data-win="minimize" title="Smanji">&#x2013;</button>
-    <button data-win="close" title="Zatvori">&#x2715;</button>
+ <div id="app">
+  <div id="topbar">
+    <div id="timer" title="Klik – zamijeni prikaz proteklog i preostalog vremena">
+      <div class="lbl" id="tLabel">PROTEKLO</div>
+      <div class="big" id="tBig">-:--.-</div>
+      <div class="small"><span id="tSmall">-:--.-</span><span id="tTotal">/ -:--</span></div>
+    </div>
+    <div id="wavebox">
+      <div id="trackrow">
+        <span id="trkTitle">Nema ploče</span>
+        <span class="info" id="trkInfo"></span>
+        <div id="winctl" hidden>
+          <button data-win="minimize" title="Smanji">&#x2013;</button>
+          <button data-win="close" title="Zatvori">&#x2715;</button>
+        </div>
+      </div>
+      <canvas id="waveZoom" title="Povuci – scratch"></canvas>
+      <canvas id="waveAll" title="Klik ili povuci – premotaj"></canvas>
+    </div>
   </div>
-  <div id="toast"></div>
-  <div id="tip"></div>
-  <div id="hud" hidden>
-    <div class="t" id="hudTitle">—</div>
-    <div class="r"><span id="hudTime">0:00 / 0:00</span><span id="hudPitch">±0.00 %</span><span id="hudBpm">— BPM</span></div>
+  <nav id="side"></nav>
+  <div id="deck">
+    <canvas id="tt"></canvas>
+    <div id="toast"></div>
   </div>
+ </div>
+ <div id="tip"></div>
 </div>
 
 <aside id="drawer" aria-hidden="true">
@@ -52,7 +68,6 @@
     <label class="chk"><input type="checkbox" id="cAutonext"> Na kraju pjesme pusti sljedeću</label>
     <label class="chk"><input type="checkbox" id="cRepeat"> Ponavljaj popis</label>
     <label class="chk"><input type="checkbox" id="cRecord"> Prikaži gramofonsku ploču (isključeno = samo slipmat)</label>
-    <label class="chk"><input type="checkbox" id="cHud"> Prikaži info traku (H)</label>
     <label class="chk"><input type="checkbox" id="cTop"> Uvijek na vrhu</label>
     <label class="sel">Mrežna frekvencija (stroboskop)
       <select id="sMains"><option value="100">50 Hz</option><option value="120">60 Hz</option></select></label>
@@ -76,7 +91,8 @@
         <li><b>33 / 45</b> – brzina; Shift+klik na 45 = 78 okr/min</li>
         <li>Kotačić na <b>protuutegu</b> – glasnoća, na <b>anti-skatingu</b> – pucketanje</li>
         <li><b>Adapter 45</b> (gore lijevo) – otvori datoteke; <b>pločica</b> – ova ploča</li>
-        <li>Desni klik – izbornik; povuci kućište – pomakni prozor</li>
+        <li>Lijevi izbornik – sve naredbe; povuci kućište ili naslov gore – pomakni prozor</li>
+        <li>Gornja traka: <b>klik na timer</b> – proteklo/preostalo; <b>povuci uvećani valni oblik</b> – scratch; <b>klik/povuci pregled</b> – premotaj</li>
       </ul>
       <p><b>Tipkovnica</b></p>
       <ul>
@@ -85,13 +101,12 @@
         <li>←/→ – nudge · Shift+←/→ – premotaj ±10 s</li>
         <li>Z / C – scratch unatrag / naprijed (drži)</li>
         <li>Q – cue ručica · L – ciljno svjetlo · O – otvori · N/B – sljedeća/prethodna</li>
-        <li>+/- – glasnoća · P – ova ploča · H – info traka · F11 – puni zaslon</li>
+        <li>+/- – glasnoća · P – ova ploča · F11 – puni zaslon</li>
       </ul>
     </div>
   </details>
 </aside>
 
-<div id="menu" hidden></div>
 <input type="file" id="fileInput" multiple accept="audio/*,.mp3,.wav,.flac,.ogg,.m4a,.aac,.opus,.webm" hidden>
 <script type="module" src="app.js"></script>
 </body>

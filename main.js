@@ -5,7 +5,8 @@ const fs = require('fs');
 const { pathToFileURL } = require('url');
 
 const SRC = path.join(__dirname, 'src');
-const ASPECT = 1723 / 1352;
+// gramofon (1723 x 1352) + lijevi izbornik (0.2 širine) + gornja traka (0.095 širine)
+const ASPECT = 1.2 / (1352 / 1723 + 0.095);
 const AUDIO_EXT = /\.(mp3|wav|flac|ogg|oga|m4a|aac|opus|webm|wma|aif|aiff)$/i;
 
 protocol.registerSchemesAsPrivileged([
@@ -24,10 +25,10 @@ function filesFromArgv(argv) {
 
 function createWindow(initialFiles = []) {
   deckCount += 1;
-  const width = 1100;
+  const width = 1250;
   const win = new BrowserWindow({
     width, height: Math.round(width / ASPECT),
-    minWidth: 520, minHeight: Math.round(520 / ASPECT),
+    minWidth: 640, minHeight: Math.round(640 / ASPECT),
     frame: false, transparent: true, backgroundColor: '#00000000', hasShadow: false,
     resizable: true, maximizable: false, fullscreenable: true,
     title: 'Svirac KR-100',
@@ -109,7 +110,7 @@ ipcMain.on('win', (e, action, arg) => {
     case 'top': win.setAlwaysOnTop(!!arg); break;
     case 'fullscreen': win.setFullScreen(!win.isFullScreen()); break;
     case 'size': {
-      const w = Math.max(520, Math.min(4000, Number(arg) || 1100));
+      const w = Math.max(640, Math.min(4000, Number(arg) || 1250));
       win.setFullScreen(false);
       win.setSize(w, Math.round(w / ASPECT));
       break;

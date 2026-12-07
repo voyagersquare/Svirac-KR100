@@ -115,9 +115,45 @@ export function detectBPM(buffer) {
     const y0 = ac[bestLag - 1], y1 = ac[bestLag], y2 = ac[bestLag + 1];
     const den = y0 - 2 * y1 + y2;
     const off = den !== 0 ? 0.5 * (y0 - y2) / den : 0;
-    const bpm = 60 * fps / (bestLag + Math.max(-0.5, Math.min(0.5, off)));
-    return Math.round(bpm * 10) / 10;
+    const lagF = bestLag + Math.max(-0.5, Math.min(0.5, off));
+    const bpm = 60 * fps / lagF;
+    // faza udaraca: pomak s najvećim zbrojem onseta
+    let bestPh = 0, bestSum = -Infinity;
+    for (let ph = 0; ph < lagF; ph += 0.5) {
+      let sum = 0;
+      for (let f = ph; f < frames; f += lagF) sum += on[Math.round(f)] || 0;
+      if (sum > bestSum) { bestSum = sum; bestPh = ph; }
+    }
+    const beat = 60 / bpm;
+    const offset = (((start + bestPh * hop) / sr) % beat + beat) % beat;
+    return { bpm: Math.round(bpm * 10) / 10, offset };
   } catch (e) { return null; }
+}
+
+// ---------------- valni oblik ----------------
+// Za svaki odsječak (1/rate s): vršna amplituda te energija niskih i visokih frekvencija (za boju).
+export function computePeaks(buffer, rate = 150) {
+  const sr = buffer.sampleRate, n = buffer.length;
+  const L = buffer.getChannelData(0), R = buffer.numberOfChannels > 1 ? buffer.getChannelData(1) : L;
+  const hop = sr / rate, count = Math.ceil(n / hop);
+  const peak = new Float32Array(count), lo = new Float32Array(count), hi = new Float32Array(count);
+  const a = 1 - Math.exp(-2 * Math.PI * 220 / sr);
+  let lp = 0, top = 1e-6;
+  for (let b = 0; b < count; b++) {
+    const s0 = Math.floor(b * hop), s1 = Math.min(n, Math.floor((b + 1) * hop));
+    let pk = 0, el = 0, eh = 0;
+    for (let i = s0; i < s1; i++) {
+      const x = (L[i] + R[i]) * 0.5;
+      lp += a * (x - lp);
+      const h = x - lp, ax = x < 0 ? -x : x;
+      if (ax > pk) pk = ax;
+      el += lp * lp; eh += h * h;
+    }
+    const m = Math.max(1, s1 - s0);
+    peak[b] = pk; lo[b] = Math.sqrt(el / m); hi[b] = Math.sqrt(eh / m);
+    if (pk > top) top = pk;
+  }
+  return { rate, count, peak, lo, hi, top };
 }
 
 // ---------------- ID3v2 (naslov, izvođač, omot) ----------------

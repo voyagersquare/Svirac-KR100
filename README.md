@@ -4,7 +4,7 @@ Glazbeni player za **Windows 11** koji izgleda i ponaša se kao DJ gramofon s iz
 Svira glazbu s računala (MP3, WAV, FLAC, OGG, M4A/AAC, OPUS), a ploču možeš hvatati i vrtjeti
 rukom: scratch naprijed i natrag, sviranje unatrag, pitch ±8/±16 %, nudge, stroboskop, ciljno svjetlo…
 
-![Svirac KR-100](docs/svirac-kr100.png)
+![Svirac KR-100](docs/svirac-kr100-svira.png)
 
 ## Pokretanje
 
@@ -47,8 +47,18 @@ koja gotove `.exe` datoteke sprema kao artefakt `Svirac-KR100-Windows`.
 | **Anti-skating** | kotačić = pucketanje vinila |
 | **Adapter 45** (gore lijevo) | otvori glazbu |
 | **Pločica** (dolje desno) | popis pjesama, vrijeme, BPM i postavke |
-| Desni klik | izbornik (veličina prozora, puni zaslon, novi gramofon…) |
-| Povlačenje kućišta | pomiče prozor |
+| Povlačenje kućišta ili naslova pjesme gore | pomiče prozor |
+
+### Lijevi izbornik i gornja traka
+
+- **Lijevi izbornik** je stalno vidljiv: otvaranje glazbe, sljedeća/prethodna, start/stop, unatrag, igla,
+  brzine 33/45/78, raspon pitcha, pitch reset, popis i postavke, veličina prozora i novi gramofon.
+  Uključene opcije su označene crvenom crtom.
+- **Timer** (gore lijevo): proteklo vrijeme velikim brojkama, ispod preostalo i ukupno. Klik zamjenjuje proteklo i preostalo.
+- **Uvećani valni oblik**: 6 sekundi oko igle, pomiče se dok pjesma svira. Bas je crven, visoki tonovi plavi,
+  a okomite crte su udarci (svaki četvrti jači). Povlačenje mišem lijevo-desno = scratch.
+- **Pregled cijele pjesme** (tanka traka ispod): klik ili povlačenje premotava.
+- Iznad valnog oblika: naslov, trenutni BPM (s pitchom), pitch i brzina.
 
 Glazbu možeš i povući mišem iz Explorera na gramofon, ili je otvoriti s „Otvori pomoću…".
 
@@ -70,7 +80,6 @@ Glazbu možeš i povući mišem iz Explorera na gramofon, ili je otvoriti s „O
 | N / B | sljedeća / prethodna |
 | + / − | glasnoća |
 | P | popis i postavke |
-| H | info traka (naslov, vrijeme, pitch, BPM) |
 | Ctrl+N | novi gramofon (drugi prozor) |
 | F11 | puni zaslon |
 
@@ -80,7 +89,7 @@ Glazbu možeš i povući mišem iz Explorera na gramofon, ili je otvoriti s „O
 - **Scratch i cueing**: ploča prati ruku bez kašnjenja; zvuk se mijenja s brzinom ploče, unatrag svira unatrag.
 - **Sviranje unatrag** (Shift+START ili R).
 - **Pitch** ±8 % i ±16 %, **quartz lock** reset, nudge za beatmatching.
-- **BPM** se procjenjuje kod učitavanja, a trenutni BPM (s pitchom) piše u popisu i na info traci.
+- **BPM i udarci** se procjenjuju kod učitavanja; trenutni BPM (s pitchom) piše u gornjoj traci, a udarci su ucrtani u valni oblik.
 - **Dva gramofona**: „Novi gramofon" otvara drugi prozor. Svaki prozor može imati svoj **izlaz zvuka**
   (npr. jedan na zvučnike, drugi na slušalice za pripremu pjesme).
 - **Vinilni karakter**: pucketanje i šum, phono ton i udarac kod spuštanja igle.
@@ -94,8 +103,9 @@ Glazbu možeš i povući mišem iz Explorera na gramofon, ili je otvoriti s „O
 | `src/geometry.js` | mjere i položaji dijelova, geometrija ručke, natpisi (`BRAND`) |
 | `src/bodygrid.js` | osvjetljenje crvenog kućišta |
 | `src/deck-worklet.js` | AudioWorklet: motor, ploča, igla, interpolacija zvuka |
-| `src/audio.js` | dekodiranje, BPM, ID3 oznake (naslov, izvođač, omot) |
-| `src/app.js` | stanje, miš i tipkovnica, popis pjesama, postavke |
+| `src/audio.js` | dekodiranje, BPM i udarci, valni oblik, ID3 oznake (naslov, izvođač, omot) |
+| `src/waveform.js` | gornja traka: uvećani valni oblik, pregled pjesme |
+| `src/app.js` | stanje, miš i tipkovnica, lijevi izbornik, timer, popis pjesama, postavke |
 
 Sučelje radi i u običnom pregledniku (bez Electrona) za brzo isprobavanje:
 

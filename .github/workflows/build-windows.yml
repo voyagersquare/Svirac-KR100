@@ -23,3 +23,44 @@ jobs:
           path: |
             dist/*.exe
           if-no-files-found: error
+
+      - name: Test instalacije i registracije glazbenog playera
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $setup = Get-ChildItem dist\*-Setup.exe | Select-Object -First 1
+          Start-Process $setup.FullName -ArgumentList '/S' -Wait
+
+          $cmd = (Get-ItemProperty 'HKCU:\Software\Classes\SviracKR100.Audio\shell\open\command').'(default)'
+          Write-Host "Naredba: $cmd"
+          $exe = ($cmd -split '"')[1]
+          if (-not (Test-Path $exe)) { throw "Nema programa: $exe" }
+
+          foreach ($ext in 'mp3','wav','flac','ogg','m4a','aac','opus') {
+            $p = Get-ItemProperty "HKCU:\Software\Classes\.$ext\OpenWithProgids"
+            if ($null -eq $p.'SviracKR100.Audio') { throw ".$ext nije registriran" }
+            $c = (Get-ItemProperty 'HKCU:\Software\SviracKR100\Capabilities\FileAssociations').".$ext"
+            if ($c -ne 'SviracKR100.Audio') { throw ".$ext nema u Capabilities" }
+          }
+          $reg = (Get-ItemProperty 'HKCU:\Software\RegisteredApplications').'Svirac KR-100'
+          if ($reg -ne 'Software\SviracKR100\Capabilities') { throw 'Nije u RegisteredApplications' }
+          Write-Host 'Registracija OK'
+
+          # pokretanje s glazbenom datotekom (kao dvoklik u Exploreru)
+          $wav = Join-Path $env:RUNNER_TEMP 'test.wav'
+          node -e "const fs=require('fs');const sr=44100,n=sr*3,b=Buffer.alloc(44+n*2);b.write('RIFF',0);b.writeUInt32LE(36+n*2,4);b.write('WAVEfmt ',8);b.writeUInt32LE(16,16);b.writeUInt16LE(1,20);b.writeUInt16LE(1,22);b.writeUInt32LE(sr,24);b.writeUInt32LE(sr*2,28);b.writeUInt16LE(2,32);b.writeUInt16LE(16,34);b.write('data',36);b.writeUInt32LE(n*2,40);for(let i=0;i<n;i++)b.writeInt16LE(Math.round(8000*Math.sin(2*Math.PI*440*i/sr)),44+i*2);fs.writeFileSync(process.argv[1],b)" $wav
+          $proc = Start-Process $exe -ArgumentList "`"$wav`"" -PassThru
+          Start-Sleep -Seconds 10
+          if ($proc.HasExited) { throw "Program se zatvorio (kod $($proc.ExitCode))" }
+          Write-Host 'Program radi'
+          Get-Process | Where-Object { $_.Path -eq $exe } | Stop-Process -Force
+          Start-Sleep -Seconds 2
+
+          # deinstalacija čisti registar
+          $dir = Split-Path $exe
+          $un = Get-ChildItem $dir -Filter 'Uninstall*.exe' | Select-Object -First 1
+          Start-Process $un.FullName -ArgumentList '/S', "_?=$dir" -Wait
+          if (Test-Path 'HKCU:\Software\Classes\SviracKR100.Audio') { throw 'ProgID ostao nakon deinstalacije' }
+          $left = (Get-ItemProperty 'HKCU:\Software\RegisteredApplications' -ErrorAction SilentlyContinue).'Svirac KR-100'
+          if ($left) { throw 'RegisteredApplications ostao nakon deinstalacije' }
+          Write-Host 'Deinstalacija OK'

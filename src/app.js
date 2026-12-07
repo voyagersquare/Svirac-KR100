@@ -748,7 +748,10 @@ async function boot() {
         await loadIndex(saved.idx); cfg.autoplay = ap;
       }
     }
-    api.onOpenPaths((paths) => addPaths(paths, true));
+    // Explorer pokreće program po jednom za svaku odabranu datoteku: datoteke koje stignu
+    // u kratkom razmaku dodaju se na popis, a svirati počinje samo prva.
+    let lastOpen = 0;
+    api.onOpenPaths((paths) => { const now = Date.now(); addPaths(paths, now - lastOpen > 2000); lastOpen = now; });
     if (cfg.onTop) api.win('top', true);
   }
   requestAnimationFrame(loop);

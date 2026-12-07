@@ -21,10 +21,21 @@
     "appId": "com.voyagersquare.svirac.kr100",
     "productName": "Svirac KR-100",
     "copyright": "Svirac KR-100",
-    "files": ["main.js", "preload.js", "src/**/*", "build/icon.png"],
-    "directories": { "output": "dist", "buildResources": "build" },
+    "files": [
+      "main.js",
+      "preload.js",
+      "src/**/*",
+      "build/icon.png"
+    ],
+    "directories": {
+      "output": "dist",
+      "buildResources": "build"
+    },
     "win": {
-      "target": ["nsis", "portable"],
+      "target": [
+        "nsis",
+        "portable"
+      ],
       "icon": "build/icon.ico"
     },
     "portable": {
@@ -35,10 +46,8 @@
       "oneClick": false,
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,
-      "shortcutName": "Svirac KR-100"
-    },
-    "fileAssociations": [
-      { "ext": ["mp3", "wav", "flac", "ogg", "m4a", "aac", "opus"], "name": "Audio", "description": "Glazba", "role": "Viewer" }
-    ]
+      "shortcutName": "Svirac KR-100",
+      "include": "build/installer.nsh"
+    }
   }
 }

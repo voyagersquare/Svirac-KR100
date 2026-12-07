@@ -25,10 +25,13 @@
     "directories": { "output": "dist", "buildResources": "build" },
     "win": {
       "target": ["nsis", "portable"],
-      "icon": "build/icon.ico",
-      "artifactName": "Svirac-KR100-${version}-${arch}-${target}.${ext}"
+      "icon": "build/icon.ico"
+    },
+    "portable": {
+      "artifactName": "Svirac-KR100-${version}-portable.${ext}"
     },
     "nsis": {
+      "artifactName": "Svirac-KR100-${version}-Setup.${ext}",
       "oneClick": false,
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,

@@ -1,6 +1,6 @@
 // Svirac KR-100 – glavna logika: stanje gramofona, interakcija, popis pjesama.
 
-import { G, TAU, RPM_BASE, ARM_REST, PHI_MAX, phiForRadius, radiusAt, stylusAt, clamp } from './geometry.js';
+import { G, TAU, RECORDS, ARM_REST, PHI_MAX, phiForRadius, radiusAt, stylusAt, clamp } from './geometry.js';
 import { Renderer } from './render.js';
 import { DeckAudio, detectBPM, readTags, computePeaks } from './audio.js';
 import { WaveView } from './waveform.js';
@@ -31,8 +31,8 @@ const S = {
   startPressed: false, resetPressed: false, antiSkate: cfg.antiSkate,
   drag: null,
 };
-const track = { buffer: null, len: 0, sr: 48000, title: '', artist: '', bpm: null, beatOffset: 0, idx: -1 };
-let playlist = [];
+// trenutna ploča na tanjuru: LP strana (do 6 pjesama) ili singlica (1 pjesma)
+const track = { type: null, side: 'A', len: 0, segs: [], cur: -1, slot: -1, title: '', artist: '', bpm: null };
 let lastFrame = performance.now();
 
 const canvas = document.getElementById('tt');
@@ -47,7 +47,7 @@ const wave = new WaveView({
   onScrub: (phase, sec) => {
     if (!S.hasTrack) return;
     if (phase === 'start') { scrub = { target: audio.now().recRev }; audio.send({ type: 'hold', on: true }); }
-    else if (phase === 'move' && scrub) { scrub.target += sec / 1.8; audio.send({ type: 'scratch', rev: scrub.target }); }
+    else if (phase === 'move' && scrub) { scrub.target += sec / audio.revSeconds; audio.send({ type: 'scratch', rev: scrub.target }); }
     else if (phase === 'end' && scrub) { scrub = null; audio.send({ type: 'hold', on: false }); }
   },
 });
@@ -58,11 +58,17 @@ function fmt(sec) {
   if (!isFinite(sec)) return '0:00';
   const s = Math.max(0, Math.round(sec)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
 }
-let toastT = 0;
-function toast(msg) { const t = $('toast'); t.textContent = msg; t.classList.add('on'); clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove('on'), 1400); }
+let toastT = 0, toastLock = 0;
+function toast(msg, ms = 1400, important = false) {
+  if (!important && performance.now() < toastLock) return;
+  if (important) toastLock = performance.now() + ms;
+  const t = $('toast'); t.textContent = msg; t.classList.add('on'); clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove('on'), ms);
+}
 function pitchRange() { return S.x2 ? 16 : 8; }
 function pitchPct() { return S.resetOn ? 0 : S.fader * pitchRange(); }
-function speedFactor() { return (S.rpm === 78 ? 78 : S.rpm === 45 ? 45 : RPM_BASE) / RPM_BASE * (1 + pitchPct() / 100); }
+// ploča svira izvornom brzinom kad je brzina tanjura jednaka brzini ploče (LP 33⅓, singlica 45)
+function platterRpm() { return S.rpm === 78 ? 78 : S.rpm === 45 ? 45 : 100 / 3; }
+function speedFactor() { return platterRpm() / REC.rpm * (1 + pitchPct() / 100); }
 function pitchString() { const p = pitchPct(); return `${p >= 0 ? '+' : '−'}${Math.abs(p).toFixed(2)} %`; }
 
 function pushMotor() {
@@ -74,7 +80,7 @@ function pushMotor() {
 }
 
 // ---------------- položaj igle <-> polumjer ----------------
-const REC = G.record;
+let REC = RECORDS.lp;
 function leadInSamples() { return 2 * audio.sampleRate; }
 function radiusForPos(pos) {
   if (!S.hasTrack || !track.len) return REC.leadIn;
@@ -133,8 +139,16 @@ function updateArm(dt, st) {
   }
 }
 
-// ---------------- učitavanje ----------------
+// ---------------- ploča: 12 mjesta (A1–A6 i B1–B6) ----------------
+const SLOTS = 12, PER_SIDE = 6, GAP_SEC = 2.5;
+let slots = new Array(SLOTS).fill(null);
 const AUDIO_EXT = /\.(mp3|wav|flac|ogg|oga|m4a|aac|opus|webm|wma|aif|aiff)$/i;
+const slotName = (i) => (i < PER_SIDE ? 'A' : 'B') + (i % PER_SIDE + 1);
+const sideOf = (i) => (i < PER_SIDE ? 'A' : 'B');
+function sideSlots(side) {
+  const o = side === 'A' ? 0 : PER_SIDE;
+  return [0, 1, 2, 3, 4, 5].map((k) => o + k).filter((i) => slots[i]);
+}
 
 async function getBytes(entry) {
   if (entry.file) return await entry.file.arrayBuffer();
@@ -143,101 +157,182 @@ async function getBytes(entry) {
 }
 
 let loadSeq = 0;
-async function loadIndex(i, opts = {}) {
-  if (i < 0 || i >= playlist.length) return;
-  const entry = playlist[i], seq = ++loadSeq;
-  toast(`Učitavam: ${entry.name}`);
+// spec: { type: 'lp', side: 'A'|'B' } ili { type: 'single', slot }
+async function loadRecord(spec, opts = {}) {
+  const idxs = spec.type === 'single' ? [spec.slot] : sideSlots(spec.side);
+  if (!idxs.length || !slots[idxs[0]]) { toast(spec.type === 'lp' ? `Strana ${spec.side} je prazna` : 'Nema pjesme na tom mjestu', 1800, true); return; }
+  const seq = ++loadSeq;
   try {
     await audio.ready; audio.resume();
-    const bytes = await getBytes(entry);
-    const tags = readTags(bytes, entry.name);
-    const buf = await audio.decode(bytes);
-    if (seq !== loadSeq) return;
-    // podigni iglu, zamijeni ploču
+    const parts = [];
+    for (let n = 0; n < idxs.length; n++) {
+      const e = slots[idxs[n]];
+      toast(spec.type === 'single' ? `Stavljam singlicu: ${e.title || e.name}` : `Prešam stranu ${spec.side}: pjesma ${n + 1}/${idxs.length}`, 4000);
+      const bytes = await getBytes(e);
+      const tags = readTags(bytes, e.name);
+      const buf = await audio.decode(bytes);
+      if (seq !== loadSeq) return;
+      e.title = tags.title || e.name; e.artist = tags.artist || ''; e.duration = buf.duration;
+      const beat = detectBPM(buf);
+      e.bpm = beat ? beat.bpm : null;
+      let cover = null;
+      if (spec.type === 'single' && tags.picture) { try { cover = await createImageBitmap(tags.picture); } catch { cover = null; } }
+      parts.push({ buf, slot: idxs[n], e, beat, cover });
+    }
+    // pjesme se "prešaju" na jednu ploču s razmakom između njih
+    const sr = audio.sampleRate, gap = spec.type === 'lp' ? Math.round(GAP_SEC * sr) : 0;
+    const total = parts.reduce((t, p, k) => t + p.buf.length + (k ? gap : 0), 0);
+    const L = new Float32Array(total), Rc = new Float32Array(total), segs = [];
+    let o = 0;
+    parts.forEach((p, k) => {
+      if (k) o += gap;
+      L.set(p.buf.getChannelData(0), o);
+      Rc.set(p.buf.getChannelData(p.buf.numberOfChannels > 1 ? 1 : 0), o);
+      segs.push({ start: o, end: o + p.buf.length, slot: p.slot, title: p.e.title, artist: p.e.artist, bpm: p.beat ? p.beat.bpm : null, offset: p.beat ? p.beat.offset : 0 });
+      o += p.buf.length;
+    });
+    const peaks = computePeaks({ sampleRate: sr, length: total, numberOfChannels: 2, getChannelData: (ch) => (ch ? Rc : L) });
+
+    // zamijeni ploču na tanjuru
     if (S.needle) setNeedle(false);
     S.cueUp = false;
-    track.buffer = buf; track.len = buf.length; track.sr = buf.sampleRate; track.idx = i;
-    track.title = tags.title || entry.name; track.artist = tags.artist || '';
-    track.bpm = null; track.beatOffset = 0;
-    wave.clear();
-    entry.title = track.title; entry.artist = track.artist; entry.duration = buf.duration;
-    audio.load(buf, -leadInSamples());
+    REC = RECORDS[spec.type];
+    Object.assign(track, { type: spec.type, side: spec.type === 'lp' ? spec.side : 'A', len: total, segs, cur: -1, slot: -1 });
+    audio.setRevSeconds(60 / REC.rpm);
+    audio.loadArrays(L, Rc, -leadInSamples());
     S.hasTrack = true; S.recordIn = 0;
-    let cover = null;
-    if (tags.picture) { try { cover = await createImageBitmap(tags.picture); } catch { cover = null; } }
-    const seed = [...entry.name].reduce((a, ch) => (a * 31 + ch.charCodeAt(0)) >>> 0, 7);
-    const info = { title: track.title, artist: track.artist, cover, seed, hue: seed % 360, bpm: null };
-    R.setRecord(info);
-    renderPlaylist(); updateNow();
-    if (cfg.autoplay || opts.autoplay) {
+    S.rpm = spec.type === 'single' ? 45 : 33; pushMotor();
+    wave.setTrack(peaks, total, sr);
+    wave.setSegments(segs.map((sg) => ({ t0: sg.start / sr, t1: sg.end / sr, bpm: sg.bpm, offset: sg.offset })));
+    const seedStr = segs.map((sg) => sg.title).join('|') + spec.type + (spec.side || '');
+    const seed = [...seedStr].reduce((a, ch) => (a * 31 + ch.charCodeAt(0)) >>> 0, 7);
+    R.setRecord({
+      type: spec.type, geo: REC, side: track.side, seed, hue: seed % 360,
+      tracks: segs.map((sg) => ({ title: sg.title, artist: sg.artist })),
+      gaps: segs.slice(1).map((sg) => radiusForPos(sg.start - gap / 2)),
+      cover: parts[0].cover, bpm: spec.type === 'single' ? segs[0].bpm : null,
+    });
+    updateCurrent(0);
+    toast(spec.type === 'single' ? `Singlica · 45 okr/min` : `LP · strana ${spec.side} · ${segs.length} ${segs.length === 1 ? 'pjesma' : segs.length < 5 ? 'pjesme' : 'pjesama'}`, 1800, true);
+    renderPlaylist(); savePlaylist();
+    if (opts.autoplay ?? cfg.autoplay) {
       S.motorOn = true; pushMotor();
-      const target = phiForRadius(REC.r - 4);
       S.cueUp = true;
-      moveArmTo(target, opts.fast ? 0.5 : 0.9, () => { S.cueUp = false; });
-    } else {
-      // ručka natrag na naslon
-      if (Math.abs(S.armPhi - ARM_REST) > 0.01) moveArmTo(ARM_REST, 0.7);
-    }
-    // valni oblik i BPM u pozadini
-    setTimeout(() => {
-      if (seq !== loadSeq) return;
-      wave.setTrack(computePeaks(buf), buf.length, buf.sampleRate);
-      const beat = detectBPM(buf);
-      track.bpm = beat ? beat.bpm : null; track.beatOffset = beat ? beat.offset : 0;
-      if (beat) wave.setBeats(beat.bpm, beat.offset);
-      entry.bpm = track.bpm;
-      if (track.bpm) { info.bpm = track.bpm; R.setRecord(info); }
-      updateNow(); renderPlaylist(); savePlaylist();
-    }, 60);
-    savePlaylist();
+      moveArmTo(phiForRadius(REC.r - 4), opts.fast ? 0.5 : 0.9, () => { S.cueUp = false; });
+    } else if (Math.abs(S.armPhi - ARM_REST) > 0.01) moveArmTo(ARM_REST, 0.7);
   } catch (e) {
     console.error(e);
-    toast(`Ne mogu učitati: ${entry.name}`);
+    toast(`Ne mogu učitati ploču: ${e.message || e}`, 2500, true);
   }
 }
 
-function addEntries(list, playFirst) {
-  const start = playlist.length;
-  for (const e of list) playlist.push(e);
-  renderPlaylist(); savePlaylist();
-  if (list.length && (playFirst || !S.hasTrack)) loadIndex(start);
+// koja pjesma je trenutno pod iglom (granica je na sredini razmaka)
+function updateCurrent(pos) {
+  if (!track.segs.length) return;
+  let k = 0;
+  for (let i = 1; i < track.segs.length; i++) if (pos >= (track.segs[i - 1].end + track.segs[i].start) / 2) k = i;
+  if (k === track.cur) return;
+  const sg = track.segs[k];
+  Object.assign(track, { cur: k, slot: sg.slot, title: sg.title, artist: sg.artist, bpm: sg.bpm });
+  updateNow();
+  document.querySelectorAll('#playlist li[data-slot]').forEach((li) => li.classList.toggle('cur', +li.dataset.slot === sg.slot));
 }
-function addFiles(files, playFirst) {
-  const list = [...files].filter((f) => AUDIO_EXT.test(f.name) || (f.type || '').startsWith('audio/')).map((f) => {
+
+// dodavanje na ploču: popunjava prazna mjesta, najviše 12
+function addEntries(list) {
+  const free = [];
+  slots.forEach((sl, i) => { if (!sl) free.push(i); });
+  const placed = [];
+  for (const e of list) { if (placed.length >= free.length) break; slots[free[placed.length]] = e; placed.push(free[placed.length]); }
+  const rejected = list.length - placed.length;
+  if (rejected) {
+    toast(placed.length
+      ? `Ploča prima 12 pjesama (6 + 6): dodano ${placed.length}, ${rejected} nije stalo`
+      : 'Ploča je puna: 12 pjesama (6 po strani). Ukloni pjesmu da dodaš novu.', 3500, true);
+  }
+  renderPlaylist(); savePlaylist();
+  return placed;
+}
+// otvaranje: jedna pjesma = singlica, više pjesama = LP strana na kojoj je prva
+function openAndPlay(list) {
+  const placed = addEntries(list);
+  if (!placed.length) return;
+  if (placed.length === 1) loadRecord({ type: 'single', slot: placed[0] });
+  else loadRecord({ type: 'lp', side: sideOf(placed[0]) });
+}
+function filesToEntries(files) {
+  return [...files].filter((f) => AUDIO_EXT.test(f.name) || (f.type || '').startsWith('audio/')).map((f) => {
     let path = null;
     try { path = api && api.pathForFile ? api.pathForFile(f) : null; } catch { path = null; }
     return { name: f.name, file: f, path };
   });
-  if (!list.length) { toast('Nema glazbenih datoteka'); return; }
-  addEntries(list, playFirst);
 }
-function addPaths(paths, playFirst) {
-  const list = paths.filter((p) => AUDIO_EXT.test(p)).map((p) => ({ name: p.replace(/^.*[\\/]/, ''), path: p }));
-  if (list.length) addEntries(list, playFirst);
+function pathsToEntries(paths) {
+  return paths.filter((p) => AUDIO_EXT.test(p)).map((p) => ({ name: p.replace(/^.*[\\/]/, ''), path: p }));
 }
+function addFiles(files) {
+  const list = filesToEntries(files);
+  if (!list.length) { toast('Nema glazbenih datoteka', 1800, true); return; }
+  openAndPlay(list);
+}
+function addPaths(paths) { const list = pathsToEntries(paths); if (list.length) openAndPlay(list); }
+
 function savePlaylist() {
   if (!api) return;
-  const data = playlist.filter((e) => e.path).map(({ name, path, title, artist, duration, bpm }) => ({ name, path, title, artist, duration, bpm }));
-  localStorage.setItem(KEY('playlist'), JSON.stringify({ items: data, idx: track.idx }));
+  const data = slots.map((e) => (e && e.path ? (({ name, path, title, artist, duration, bpm }) => ({ name, path, title, artist, duration, bpm }))(e) : null));
+  const rec = S.hasTrack ? (track.type === 'single' ? { type: 'single', slot: track.segs[0].slot } : { type: 'lp', side: track.side }) : null;
+  localStorage.setItem(KEY('playlist'), JSON.stringify({ slots: data, rec }));
 }
 async function openFiles() {
-  if (api) { const p = await api.openFiles(); if (p && p.length) addPaths(p, true); }
+  if (api) { const p = await api.openFiles(); if (p && p.length) addPaths(p); }
   else $('fileInput').click();
 }
 async function openFolder() {
-  if (api) { const p = await api.openFolder(); if (p && p.length) addPaths(p, true); else if (p) toast('U mapi nema glazbe'); }
+  if (api) { const p = await api.openFolder(); if (p && p.length) addPaths(p); else if (p) toast('U mapi nema glazbe', 1800, true); }
   else $('fileInput').click();
 }
+
+function flipRecord() {
+  if (!S.hasTrack) { toast('Na tanjuru nema ploče', 1500, true); return; }
+  if (track.type === 'single') { toast('Singlica ima samo jednu pjesmu', 1500, true); return; }
+  const other = track.side === 'A' ? 'B' : 'A';
+  if (!sideSlots(other).length) { toast(`Strana ${other} je prazna`, 1500, true); return; }
+  loadRecord({ type: 'lp', side: other }, { autoplay: S.motorOn || cfg.autoplay, fast: true });
+}
+function playSide(side) { loadRecord({ type: 'lp', side }); }
+
 function next(dir = 1, autoplay) {
-  if (!playlist.length) return;
-  let i = track.idx + dir;
-  if (i >= playlist.length) { if (cfg.repeat) i = 0; else return; }
-  if (i < 0) i = cfg.repeat ? playlist.length - 1 : 0;
-  loadIndex(i, { autoplay, fast: true });
+  const sr = audio.sampleRate;
+  if (!S.hasTrack) { const f = slots.findIndex(Boolean); if (f >= 0) loadRecord({ type: 'lp', side: sideOf(f) }); return; }
+  if (track.type === 'lp') {
+    const pos = audio.now().pos;
+    let k = track.cur + dir;
+    // "prethodna" usred pjesme vraća na njen početak
+    if (dir < 0 && track.cur >= 0 && pos - track.segs[track.cur].start > 3 * sr) k = track.cur;
+    if (k >= 0 && k < track.segs.length) { seekTo(track.segs[k].start - (k ? 0.5 * sr : 0)); toast(`${track.side}${k + 1} · ${track.segs[k].title}`); return; }
+    if (dir > 0) flipRecord(); else seekTo(0);
+    return;
+  }
+  // singlice: sljedeća/prethodna pjesma s ploče kao nova singlica
+  let i = track.segs[0].slot;
+  do { i += dir; } while (i >= 0 && i < SLOTS && !slots[i]);
+  if (i < 0 || i >= SLOTS) {
+    if (!cfg.repeat) return;
+    const filled = slots.map((e, j) => (e ? j : -1)).filter((j) => j >= 0);
+    i = dir > 0 ? filled[0] : filled[filled.length - 1];
+  }
+  loadRecord({ type: 'single', slot: i }, { autoplay, fast: true });
 }
 audio.onEnd = () => {
-  if (cfg.autonext && (track.idx + 1 < playlist.length || cfg.repeat)) { next(1, true); return; }
-  // kraj popisa: ručka se vraća na naslon (kao "auto-return"), motor staje
+  if (track.type === 'lp' && cfg.autonext) {
+    const other = track.side === 'A' ? 'B' : 'A';
+    if (sideSlots(other).length && (track.side === 'A' || cfg.repeat)) { flipRecord(); return; }
+  }
+  if (track.type === 'single' && cfg.autonext) {
+    const later = slots.some((e, j) => e && j > track.segs[0].slot);
+    if (later || cfg.repeat) { next(1, true); return; }
+  }
+  // kraj: ručka se vraća na naslon (kao "auto-return"), motor staje
   setTimeout(() => {
     if (!S.needle || S.drag) return;
     S.cueUp = true;
@@ -245,40 +340,56 @@ audio.onEnd = () => {
   }, 1500);
 };
 
-// ---------------- ploča (drawer) ----------------
+// ---------------- popis (ladica) ----------------
 function renderPlaylist() {
   const ol = $('playlist');
   ol.innerHTML = '';
-  if (!playlist.length) {
-    const li = document.createElement('li'); li.className = 'empty';
-    li.textContent = 'Popis je prazan – povuci glazbu na gramofon';
-    ol.appendChild(li); return;
+  for (const side of ['A', 'B']) {
+    const o = side === 'A' ? 0 : PER_SIDE;
+    const dur = slots.slice(o, o + PER_SIDE).reduce((t, e) => t + (e && e.duration ? e.duration : 0), 0);
+    const h = document.createElement('li'); h.className = 'side';
+    const ht = document.createElement('span'); ht.className = 'tt';
+    ht.textContent = `STRANA ${side}`;
+    const hd = document.createElement('span'); hd.className = 'd';
+    hd.textContent = `${sideSlots(side).length}/6${dur ? ' · ' + fmt(dur) : ''}`;
+    const hb = document.createElement('button'); hb.className = 'play'; hb.textContent = `▶ Sviraj stranu ${side}`;
+    hb.onclick = () => playSide(side);
+    if (S.hasTrack && track.type === 'lp' && track.side === side) h.classList.add('on');
+    h.append(ht, hd, hb);
+    ol.appendChild(h);
+    for (let i = o; i < o + PER_SIDE; i++) {
+      const e = slots[i];
+      const li = document.createElement('li');
+      li.dataset.slot = i;
+      const n = document.createElement('span'); n.className = 'n'; n.textContent = slotName(i);
+      if (!e) {
+        li.className = 'emptyslot';
+        const tt = document.createElement('span'); tt.className = 'tt'; tt.textContent = 'prazno';
+        li.append(n, tt); ol.appendChild(li); continue;
+      }
+      if (S.hasTrack && i === track.slot) li.classList.add('cur');
+      const tt = document.createElement('span'); tt.className = 'tt';
+      tt.textContent = e.title || e.name;
+      if (e.artist) { const sm = document.createElement('small'); sm.textContent = ` — ${e.artist}`; tt.appendChild(sm); }
+      const d = document.createElement('span'); d.className = 'd';
+      d.textContent = (e.bpm ? `${e.bpm} · ` : '') + (e.duration ? fmt(e.duration) : '');
+      const mk = (txt, title, fn) => { const b = document.createElement('button'); b.className = 'act'; b.textContent = txt; b.title = title; b.onclick = (ev) => { ev.stopPropagation(); fn(); }; return b; };
+      const swap = (j) => { if (j < 0 || j >= SLOTS) return; [slots[i], slots[j]] = [slots[j], slots[i]]; renderPlaylist(); savePlaylist(); };
+      li.append(n, tt, d,
+        mk('45', 'Sviraj kao singlicu (dvoklik)', () => loadRecord({ type: 'single', slot: i })),
+        mk('▲', 'Pomakni gore', () => swap(i - 1)),
+        mk('▼', 'Pomakni dolje', () => swap(i + 1)),
+        mk('✕', 'Ukloni s ploče', () => { slots[i] = null; renderPlaylist(); savePlaylist(); }));
+      li.ondblclick = () => loadRecord({ type: 'single', slot: i });
+      ol.appendChild(li);
+    }
   }
-  playlist.forEach((e, i) => {
-    const li = document.createElement('li');
-    if (i === track.idx) li.className = 'cur';
-    const n = document.createElement('span'); n.className = 'n'; n.textContent = i + 1;
-    const tt = document.createElement('span'); tt.className = 'tt';
-    tt.textContent = e.title || e.name;
-    if (e.artist) { const sm = document.createElement('small'); sm.textContent = ` — ${e.artist}`; tt.appendChild(sm); }
-    const d = document.createElement('span'); d.className = 'd';
-    d.textContent = (e.bpm ? `${e.bpm} · ` : '') + (e.duration ? fmt(e.duration) : '');
-    const del = document.createElement('button'); del.className = 'del'; del.textContent = '✕'; del.title = 'Ukloni';
-    del.onclick = (ev) => {
-      ev.stopPropagation();
-      playlist.splice(i, 1);
-      if (track.idx === i) track.idx = -1; else if (track.idx > i) track.idx--;
-      renderPlaylist(); savePlaylist();
-    };
-    li.append(n, tt, d, del);
-    li.ondblclick = () => loadIndex(i);
-    ol.appendChild(li);
-  });
 }
 function updateNow() {
+  const label = S.hasTrack ? (track.type === 'single' ? 'Singlica' : `${track.side}${track.cur + 1}`) : '';
   $('nowTitle').textContent = S.hasTrack ? track.title : 'Nema ploče';
-  $('nowArtist').textContent = S.hasTrack ? (track.artist || ' ') : 'Povuci glazbu na gramofon ili otvori datoteke';
-  const tt = $('trkTitle'); tt.textContent = S.hasTrack ? track.title : 'Nema ploče';
+  $('nowArtist').textContent = S.hasTrack ? `${label}${track.artist ? ' · ' + track.artist : ''}` : 'Povuci glazbu na gramofon ili otvori datoteke';
+  const tt = $('trkTitle'); tt.textContent = S.hasTrack ? `${label} · ${track.title}` : 'Nema ploče';
   if (S.hasTrack && track.artist) { const sm = document.createElement('small'); sm.textContent = ` — ${track.artist}`; tt.appendChild(sm); }
 }
 function toggleDrawer(force) {
@@ -338,15 +449,15 @@ $('bNewDeck').onclick = () => api ? api.win('new-deck') : window.open(`index.htm
 $('drawerClose').onclick = () => toggleDrawer(false);
 $('fileInput').onchange = (e) => { addFiles(e.target.files); e.target.value = ''; };
 document.querySelector('.meter .bar').onclick = (e) => {
-  if (!S.hasTrack) return;
-  const f = e.offsetX / e.currentTarget.clientWidth;
-  seekTo(f * track.len);
+  if (!S.hasTrack || track.cur < 0) return;
+  const f = e.offsetX / e.currentTarget.clientWidth, sg = track.segs[track.cur];
+  seekTo(sg.start + f * (sg.end - sg.start));
 };
 document.querySelectorAll('#winctl button').forEach((b) => (b.onclick = () => api && api.win(b.dataset.win)));
 if (api) $('winctl').hidden = false;
 
 function seekTo(pos) {
-  pos = clamp(pos, 0, track.len);
+  pos = clamp(pos, -leadInSamples(), track.len);
   if (S.needle) audio.send({ type: 'seek', pos });
   else S.armPhi = phiForRadius(radiusForPos(pos));
   audio.stat = { ...audio.stat, pos };
@@ -360,7 +471,7 @@ function pressStart(shift) {
   else S.motorOn = !S.motorOn;
   pushMotor();
 }
-function setRpm(r) { S.rpm = r; pushMotor(); toast(`${r === 33 ? '33⅓' : r} okr/min`); }
+function setRpm(r) { S.rpm = r; pushMotor(); toast(`${r === 33 ? '33⅓' : r} okr/min${S.hasTrack && Math.abs(speedFactor() / (1 + pitchPct() / 100) - 1) > 0.01 ? ' – ploča nije na svojoj brzini' : ''}`); }
 function setFader(f, silent) {
   S.fader = clamp(f, -1, 1);
   if (Math.abs(S.fader) < 0.006) S.fader = 0;
@@ -391,7 +502,7 @@ function strobe(dt, st) {
   const f = cfg.mains;
   G.strobeRows.forEach((row, i) => {
     const N = R.rowCount(row), sp = 1 / N;
-    const adv = (st.motorVel / 1.8) / f;            // okretaja po bljesku
+    const adv = (st.motorVel / audio.revSeconds) / f;            // okretaja po bljesku
     let w = adv / sp; w = (w - Math.round(w)) * sp;   // aliasing
     S.rowRev[i] += w * f * dt;
     S.rowAngles[i] = (S.rowRev[i] % 1) * TAU;
@@ -416,6 +527,7 @@ function loop(now) {
     pitchZero: S.resetOn || S.fader === 0, rpm: S.rpm, antiSkate: S.antiSkate,
   });
   // gornja traka
+  if (S.hasTrack) updateCurrent(st.pos);
   wave.draw(S.hasTrack ? st.pos : 0);
   if (frameCount++ % 3 === 0) updateTopbar(st);
   if (frameCount % 15 === 0) updateSide();
@@ -436,9 +548,11 @@ function updateTopbar(st) {
   const rpm = S.rpm === 33 ? '33⅓' : String(S.rpm);
   const info = `<b>${bpmNow}</b> BPM · ${pitchString()} · ${rpm} okr/min${S.reverse ? ' · ◀ UNATRAG' : ''}`;
   if ($('trkInfo').innerHTML !== info) $('trkInfo').innerHTML = info;
-  if (!S.hasTrack) { setText('tBig', '-:--.-'); setText('tSmall', '-:--.-'); setText('tTotal', '/ -:--'); return; }
-  const tot = track.len / sr, el = clamp(st.pos / sr, -2, tot), rem = tot - Math.max(0, el);
-  setText('tLabel', timerRemain ? 'PREOSTALO' : 'PROTEKLO');
+  if (!S.hasTrack || track.cur < 0) { setText('tBig', '-:--.-'); setText('tSmall', '-:--.-'); setText('tTotal', '/ -:--'); return; }
+  const sg = track.segs[track.cur];
+  const tot = (sg.end - sg.start) / sr, el = clamp((st.pos - sg.start) / sr, -3, tot), rem = tot - Math.max(0, el);
+  const where = track.type === 'single' ? 'SINGLICA' : `${track.side}${track.cur + 1}`;
+  setText('tLabel', `${timerRemain ? 'PREOSTALO' : 'PROTEKLO'} · ${where}`);
   setText('tBig', timerRemain ? fmtT(-rem) : fmtT(el));
   setText('tSmall', timerRemain ? fmtT(Math.max(0, el)) : fmtT(-rem));
   setText('tTotal', `/ ${fmt(tot)}`);
@@ -629,6 +743,11 @@ function sideItems() {
     'Glazba',
     { l: 'Otvori datoteke…', k: 'O', f: openFiles }, { l: 'Otvori mapu…', k: '', f: openFolder },
     { l: 'Sljedeća', k: 'N', f: () => next(1) }, { l: 'Prethodna', k: 'B', f: () => next(-1) },
+    'Ploča (12 pjesama)',
+    { l: 'LP – strana A', k: '', f: () => playSide('A'), on: () => S.hasTrack && track.type === 'lp' && track.side === 'A' },
+    { l: 'LP – strana B', k: '', f: () => playSide('B'), on: () => S.hasTrack && track.type === 'lp' && track.side === 'B' },
+    { l: 'Okreni ploču', k: 'F', f: flipRecord },
+    { l: 'Singlica (ova pjesma)', k: 'G', f: () => { if (S.hasTrack && track.slot >= 0) loadRecord({ type: 'single', slot: track.slot }); }, on: () => S.hasTrack && track.type === 'single' },
     'Gramofon',
     { l: () => (S.motorOn ? 'Zaustavi' : 'Pokreni'), k: 'Razmak', f: () => pressStart(false), on: () => S.motorOn },
     { l: () => (S.reverse ? 'Sviraj naprijed' : 'Sviraj unatrag'), k: 'R', f: () => pressStart(true), on: () => S.reverse },
@@ -701,6 +820,8 @@ window.addEventListener('keydown', (e) => {
     case 'l': case 'L': S.targetLight = !S.targetLight; break;
     case 'o': case 'O': openFiles(); break;
     case 'n': case 'N': next(1); break;
+    case 'f': case 'F': flipRecord(); break;
+    case 'g': case 'G': if (S.hasTrack && track.slot >= 0) loadRecord({ type: 'single', slot: track.slot }); break;
     case 'b': case 'B': next(-1); break;
     case 'p': case 'P': toggleDrawer(); break;
     case '+': case '=': setVolume(cfg.volume + 0.05); break;
@@ -724,7 +845,7 @@ window.addEventListener('dragover', (e) => { e.preventDefault(); e.dataTransfer.
 window.addEventListener('drop', (e) => {
   e.preventDefault();
   const files = [...(e.dataTransfer.files || [])];
-  if (files.length) addFiles(files, true);
+  if (files.length) addFiles(files);
 });
 
 // ---------------- start ----------------
@@ -741,17 +862,16 @@ async function boot() {
   renderPlaylist();
   if (api) {
     const saved = safeJSON(localStorage.getItem(KEY('playlist')));
-    if (saved.items && saved.items.length) {
-      playlist = saved.items; renderPlaylist();
-      if (saved.idx >= 0 && saved.idx < playlist.length) {
-        const ap = cfg.autoplay; cfg.autoplay = false;
-        await loadIndex(saved.idx); cfg.autoplay = ap;
-      }
+    if (Array.isArray(saved.slots)) slots = saved.slots.slice(0, SLOTS).concat(new Array(SLOTS).fill(null)).slice(0, SLOTS);
+    else if (Array.isArray(saved.items)) slots = saved.items.slice(0, SLOTS).concat(new Array(SLOTS).fill(null)).slice(0, SLOTS);
+    renderPlaylist();
+    if (saved.rec && (saved.rec.type === 'lp' ? sideSlots(saved.rec.side).length : slots[saved.rec.slot])) {
+      await loadRecord(saved.rec, { autoplay: false });
     }
     // Explorer pokreće program po jednom za svaku odabranu datoteku: datoteke koje stignu
     // u kratkom razmaku dodaju se na popis, a svirati počinje samo prva.
-    let lastOpen = 0;
-    api.onOpenPaths((paths) => { const now = Date.now(); addPaths(paths, now - lastOpen > 2000); lastOpen = now; });
+    let batch = [], batchT = 0;
+    api.onOpenPaths((paths) => { batch.push(...paths); clearTimeout(batchT); batchT = setTimeout(() => { const p = batch; batch = []; addPaths(p); }, 700); });
     if (cfg.onTop) api.win('top', true);
   }
   requestAnimationFrame(loop);
@@ -759,4 +879,4 @@ async function boot() {
 boot();
 
 // za testiranje iz konzole
-window.__svirac = { S, cfg, track, audio, R, loadIndex, addEntries, pressStart, setFader, cueTo, moveArmTo, seekTo, phiForRadius, stylusAt };
+window.__svirac = { S, cfg, track, audio, R, loadRecord, addEntries, openAndPlay, flipRecord, next, get slots() { return slots; }, pressStart, setFader, cueTo, moveArmTo, seekTo, phiForRadius, stylusAt };

@@ -106,7 +106,8 @@ export class Renderer {
     });
     this.L.powerKnob = this.layer(G.power.x - 60, G.power.y - 60, 120, 120, (c) => this.drawPowerKnob(c));
     this.L.fader = this.layer(G.pitch.cx - 45, -50, 90, 100, (c) => this.drawFaderKnob(c, G.pitch.cx, 0));
-    this.L.sheen = this.layer(C.x - G.record.r, C.y - G.record.r, 2 * G.record.r, 2 * G.record.r, (c) => this.drawSheen(c));
+    const A = G.adapter45;
+    this.L.adapter = this.layer(A.x - A.r - 8, A.y - A.r - 8, 2 * A.r + 16, 2 * A.r + 16, (c) => this.drawAdapter45(c));
     if (this.recordInfo) this.setRecord(this.recordInfo);
   }
 
@@ -714,15 +715,17 @@ export class Renderer {
   }
 
   // ---------- ploča ----------
-  async setRecord(info) {
+  // info: { type: 'lp'|'single', geo, side, tracks:[{title,artist}], gaps:[polumjeri], cover, seed, hue, bpm }
+  setRecord(info) {
     this.recordInfo = info;
-    if (!info) { this.record = null; return; }
-    const R = G.record.r;
+    if (!info) { this.record = null; this.sheen = null; return; }
+    const R = info.geo.r;
     this.record = this.layer(C.x - R, C.y - R, 2 * R, 2 * R, (c) => this.drawRecord(c, info));
+    this.sheen = this.layer(C.x - R, C.y - R, 2 * R, 2 * R, (c) => this.drawSheen(c, info.geo));
   }
 
   drawRecord(c, info) {
-    const R = G.record;
+    const R = info.geo, single = info.type === 'single';
     const r = rng(info.seed || 1);
     c.save();
     c.shadowColor = 'rgba(0,0,0,0.6)'; c.shadowBlur = 10;
@@ -736,11 +739,10 @@ export class Renderer {
       c.strokeStyle = `rgb(${v},${v},${v + 1})`; c.lineWidth = 0.8;
       circle(c, C.x, C.y, rad); c.stroke();
     }
-    // razmaci između pjesama (glatki prstenovi) – ukrasno
-    const gaps = 2 + Math.floor(r() * 4);
-    for (let i = 0; i < gaps; i++) {
-      const rad = R.grooveEnd + 30 + r() * (R.leadIn - R.grooveEnd - 60);
-      c.strokeStyle = '#050505'; c.lineWidth = 2.5; circle(c, C.x, C.y, rad); c.stroke();
+    // razmaci između pjesama (glatki, sjajniji prstenovi)
+    for (const rad of info.gaps || []) {
+      ring(c, C.x, C.y, rad - 2.6, rad + 2.6); c.fillStyle = '#060606'; c.fill('evenodd');
+      c.strokeStyle = 'rgba(255,255,255,0.07)'; c.lineWidth = 0.8; circle(c, C.x, C.y, rad + 2.6); c.stroke();
     }
     // uvodni i izlazni dio
     ring(c, C.x, C.y, R.leadIn, R.r - 2); c.fillStyle = '#121213'; c.fill('evenodd');
@@ -750,30 +752,47 @@ export class Renderer {
     const lg = c.createRadialGradient(C.x - 40, C.y - 50, 10, C.x, C.y, R.label);
     lg.addColorStop(0, hsl(hue, 70, 52)); lg.addColorStop(1, hsl(hue, 75, 32));
     circle(c, C.x, C.y, R.label); c.fillStyle = lg; c.fill();
-    if (info.cover) {
+    if (single && info.cover) {
       c.save(); circle(c, C.x, C.y, R.label); c.clip();
-      const im = info.cover, s = Math.max(2 * R.label / im.width, 2 * R.label / im.height);
-      c.drawImage(im, C.x - im.width * s / 2, C.y - im.height * s / 2, im.width * s, im.height * s);
-      const sh = c.createLinearGradient(0, C.y + 30, 0, C.y + R.label);
-      sh.addColorStop(0, 'rgba(0,0,0,0)'); sh.addColorStop(1, 'rgba(0,0,0,0.75)');
-      c.fillStyle = sh; c.fillRect(C.x - R.label, C.y, 2 * R.label, R.label);
+      const im = info.cover, sc = Math.max(2 * R.label / im.width, 2 * R.label / im.height);
+      c.drawImage(im, C.x - im.width * sc / 2, C.y - im.height * sc / 2, im.width * sc, im.height * sc);
+      c.fillStyle = 'rgba(0,0,0,0.35)'; c.fillRect(C.x - R.label, C.y - R.label, 2 * R.label, 2 * R.label);
       c.restore();
     }
     c.strokeStyle = 'rgba(255,255,255,0.25)'; c.lineWidth = 1.5; circle(c, C.x, C.y, R.label - 6); c.stroke();
     c.fillStyle = '#fff'; c.textAlign = 'center'; c.textBaseline = 'middle';
-    c.font = `800 26px ${F_BRAND}`;
-    if (!info.cover) c.fillText(BRAND.name, C.x, C.y - 112);
-    c.font = `600 13px ${F_COND}`;
-    if (!info.cover) c.fillText('33⅓ RPM · STEREO · SIDE A', C.x, C.y - 80);
-    const title = info.title || '', artist = info.artist || '';
-    c.font = `600 22px ${F_COND}`;
-    const lines = this.wrap(c, title, 300).slice(0, 2);
-    lines.forEach((ln, i) => c.fillText(ln, C.x, C.y + 52 + i * 25));
-    c.font = `400 17px ${F_COND}`;
-    if (artist) c.fillText(this.wrap(c, artist, 280)[0], C.x, C.y + 58 + lines.length * 25);
-    if (info.bpm && !info.cover) { c.font = `500 13px ${F_COND}`; c.fillText(`${info.bpm} BPM`, C.x, C.y + 150); }
-    // rupa
-    circle(c, C.x, C.y, R.hole + 3); c.fillStyle = 'rgba(0,0,0,0.35)'; c.fill();
+    const tracks = info.tracks || [];
+    if (single) {
+      // singlica: veliki natpis gore, pjesma dolje (rupa u sredini je velika)
+      c.font = `800 20px ${F_BRAND}`; c.fillText(BRAND.name, C.x, C.y - 136);
+      c.font = `600 11px ${F_COND}`; c.fillText('45 RPM · 7" SINGLE · STRANA A', C.x, C.y - 113);
+      const t = tracks[0] || {};
+      c.font = `600 17px ${F_COND}`;
+      const lines = this.wrap(c, t.title || '', 220).slice(0, 2);
+      lines.forEach((ln, i) => c.fillText(ln, C.x, C.y + 96 + i * 19));
+      c.font = `400 13px ${F_COND}`;
+      if (t.artist) c.fillText(this.wrap(c, t.artist, 200)[0], C.x, C.y + 100 + lines.length * 19);
+      if (info.bpm) { c.font = `500 11px ${F_COND}`; c.fillText(`${info.bpm} BPM`, C.x + 118, C.y + 2); }
+    } else {
+      c.font = `800 26px ${F_BRAND}`; c.fillText(BRAND.name, C.x, C.y - 122);
+      c.font = `600 13px ${F_COND}`; c.fillText('33⅓ RPM · STEREO · LP', C.x, C.y - 94);
+      c.font = `800 30px ${F_BRAND}`; c.fillText(`STRANA ${info.side || 'A'}`, C.x, C.y - 52);
+      c.font = `500 13.5px ${F_COND}`; c.textAlign = 'left';
+      tracks.slice(0, 6).forEach((t, i) => {
+        const y = C.y + 32 + i * 18;
+        const half = Math.sqrt(Math.max(0, (R.label - 14) ** 2 - (y - C.y + 6) ** 2));
+        const txt = `${info.side || 'A'}${i + 1}  ${t.title || ''}`;
+        c.fillText(this.wrap(c, txt, Math.max(60, 2 * half - 20))[0], C.x - half + 10, y);
+      });
+      c.textAlign = 'center';
+    }
+    // rupa: mala za LP, velika za singlicu (vidi se slipmat / adapter)
+    if (single) {
+      c.save(); c.globalCompositeOperation = 'destination-out'; circle(c, C.x, C.y, R.hole); c.fill(); c.restore();
+      c.strokeStyle = 'rgba(0,0,0,0.6)'; c.lineWidth = 2; circle(c, C.x, C.y, R.hole + 1); c.stroke();
+    } else {
+      circle(c, C.x, C.y, R.hole + 3); c.fillStyle = 'rgba(0,0,0,0.35)'; c.fill();
+    }
   }
 
   wrap(c, text, maxW) {
@@ -786,15 +805,26 @@ export class Renderer {
     return out.map((l) => { while (c.measureText(l).width > maxW && l.length > 3) l = l.slice(0, -2) + '…'; return l; });
   }
 
-  drawSheen(c) {
-    const R = G.record;
+  drawSheen(c, R) {
     c.save();
-    ring(c, C.x, C.y, R.grooveEnd - 34, R.r - 2); c.clip('evenodd');
+    ring(c, C.x, C.y, Math.max(R.hole + 2, R.grooveEnd - 34), R.r - 2); c.clip('evenodd');
     const g = c.createConicGradient(-0.35, C.x, C.y);
     const stops = [0, 0, 0.06, 0.16, 0.10, 0.0, 0, 0, 0.05, 0.13, 0.08, 0];
     stops.forEach((a, i) => g.addColorStop(i / (stops.length - 1), `rgba(235,235,245,${a})`));
     c.fillStyle = g; c.fillRect(C.x - R.r, C.y - R.r, 2 * R.r, 2 * R.r);
     c.restore();
+  }
+
+  // prazan držač adaptera 45 (kad je adapter na osovini)
+  drawEmptyAdapterWell(c) {
+    const a = G.adapter45;
+    const g = c.createRadialGradient(a.x + 10, a.y + 14, 10, a.x, a.y, a.r);
+    g.addColorStop(0, '#1a1a1c'); g.addColorStop(0.85, '#0a0a0b'); g.addColorStop(1, '#2a2a2d');
+    circle(c, a.x, a.y, a.r - 4); c.fillStyle = g; c.fill();
+    c.strokeStyle = 'rgba(255,255,255,0.12)'; c.lineWidth = 1.5; circle(c, a.x, a.y, a.r - 4); c.stroke();
+    const p = c.createRadialGradient(a.x - 2, a.y - 3, 0.5, a.x, a.y, 9);
+    p.addColorStop(0, '#d0d0d4'); p.addColorStop(1, '#3a3a3e');
+    circle(c, a.x, a.y, 8); c.fillStyle = p; c.fill();
   }
 
   // ---------- kadar ----------
@@ -832,13 +862,23 @@ export class Renderer {
 
     // slipmat / ploča
     const showRec = this.record && this.showRecord && s.recordIn > 0;
-    if (!showRec || s.recordIn < 1) this.putRot(this.L.mat, C.x, C.y, s.recAngle);
+    const single = showRec && this.recordInfo.type === 'single';
+    if (!showRec || s.recordIn < 1 || single) this.putRot(this.L.mat, C.x, C.y, s.recAngle);
     if (showRec) {
       const t = s.recordIn, sc = 1 + (1 - t) * 0.06;
       c.save(); c.globalAlpha = Math.min(1, t * 1.4);
       c.translate(C.x, C.y); c.scale(sc, sc); c.translate(-C.x, -C.y);
       this.putRot(this.record, C.x, C.y, s.recAngle);
-      this.put(this.L.sheen);
+      this.put(this.sheen);
+      c.restore();
+    }
+    if (single) {
+      // adapter 45 prelazi s držača na osovinu
+      this.drawEmptyAdapterWell(c);
+      const A = G.adapter45, l = this.L.adapter;
+      c.save();
+      c.translate(C.x, C.y); c.rotate(s.recAngle); c.translate(-A.x, -A.y);
+      c.drawImage(l.c, l.x, l.y, l.w, l.h);
       c.restore();
     }
     // ciljno svjetlo (bijelo) na rubu

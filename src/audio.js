@@ -6,6 +6,7 @@ export class DeckAudio {
     this.stat = { pos: 0, len: 0, recRev: 0, platRev: 0, recVel: 0, motorVel: 0, needle: false, t: 0 };
     this.statAt = performance.now();
     this.onEnd = null;
+    this.revSeconds = 1.8;
     this.ready = this.init();
   }
 
@@ -32,7 +33,7 @@ export class DeckAudio {
   // ekstrapolirano stanje za glatko crtanje
   now() {
     const s = this.stat, dt = (performance.now() - this.statAt) / 1000;
-    const k = Math.min(dt, 0.05) / 1.8;
+    const k = Math.min(dt, 0.05) / this.revSeconds;
     return {
       ...s,
       recRev: s.recRev + s.recVel * k,
@@ -53,6 +54,15 @@ export class DeckAudio {
     this.node.port.postMessage({ type: 'load', L, R, pos }, tr);
     this.stat = { ...this.stat, len: L.length, pos: pos ?? 0 };
   }
+
+  // ploča izravno iz polja uzoraka (vlasništvo se prenosi workletu, bez kopiranja)
+  loadArrays(L, R, pos) {
+    const len = L.length;
+    this.node.port.postMessage({ type: 'load', L, R, pos }, R && R !== L ? [L.buffer, R.buffer] : [L.buffer]);
+    this.stat = { ...this.stat, len, pos: pos ?? 0 };
+  }
+
+  setRevSeconds(sec) { this.revSeconds = sec; this.send({ type: 'rev', seconds: sec }); }
 
   async setSink(id) {
     if (this.ctx && this.ctx.setSinkId) {

@@ -14,7 +14,7 @@ export class WaveView {
   constructor({ zoom, overview, onSeek, onScrub }) {
     this.zc = zoom; this.oc = overview;
     this.zx = zoom.getContext('2d'); this.ox = overview.getContext('2d');
-    this.peaks = null; this.len = 0; this.sr = 48000; this.bpm = null; this.beatOffset = 0;
+    this.peaks = null; this.len = 0; this.sr = 48000; this.segs = [];
     this.overImg = null;
     this.onSeek = onSeek; this.onScrub = onScrub;
     this.bind();
@@ -30,11 +30,12 @@ export class WaveView {
   }
 
   setTrack(peaks, lenSamples, sr) {
-    this.peaks = peaks; this.len = lenSamples; this.sr = sr; this.bpm = null;
+    this.peaks = peaks; this.len = lenSamples; this.sr = sr; this.segs = [];
     this.renderOverview();
   }
-  setBeats(bpm, offset) { this.bpm = bpm; this.beatOffset = offset || 0; }
-  clear() { this.peaks = null; this.len = 0; this.bpm = null; this.renderOverview(); }
+  // pjesme na ploči: [{t0, t1, bpm, offset}] u sekundama (offset od početka pjesme)
+  setSegments(segs) { this.segs = segs || []; this.renderOverview(); }
+  clear() { this.peaks = null; this.len = 0; this.segs = []; this.renderOverview(); }
 
   renderOverview() {
     const c = this.oc, w = c.width, h = c.height;
@@ -51,6 +52,12 @@ export class WaveView {
         g.fillStyle = colorFor(lo, hi, a);
         const hh = Math.max(1, a * (h - 2) / 2);
         g.fillRect(x, mid - hh, 1, hh * 2);
+      }
+      // granice pjesama
+      if (this.segs.length > 1 && this.len) {
+        g.fillStyle = 'rgba(255,255,255,0.85)';
+        const tot = this.len / this.sr;
+        this.segs.slice(1).forEach((sg) => g.fillRect(Math.round((sg.t0 - 1.25) / tot * w), 0, Math.max(1, w / 600), h));
       }
     }
     this.overImg = img;
@@ -85,12 +92,12 @@ export class WaveView {
       return;
     }
     const t0 = pos / this.sr - ZOOM_SECONDS / 2, spp = ZOOM_SECONDS / w; // sekundi po pikselu
-    // mreža udaraca
-    if (this.bpm) {
-      const beat = 60 / this.bpm;
-      let k = Math.ceil((t0 - this.beatOffset) / beat);
-      for (let t = this.beatOffset + k * beat; t < t0 + ZOOM_SECONDS; t += beat, k++) {
-        if (t < 0) continue;
+    // mreža udaraca (za svaku pjesmu na ploči posebno)
+    for (const sg of this.segs) {
+      if (!sg.bpm || sg.t1 < t0 || sg.t0 > t0 + ZOOM_SECONDS) continue;
+      const beat = 60 / sg.bpm, first = sg.t0 + sg.offset;
+      let k = Math.max(0, Math.ceil((t0 - first) / beat));
+      for (let t = first + k * beat; t < Math.min(sg.t1, t0 + ZOOM_SECONDS); t += beat, k++) {
         const x = (t - t0) / spp;
         c.fillStyle = k % 4 === 0 ? 'rgba(255,255,255,0.28)' : 'rgba(255,255,255,0.11)';
         c.fillRect(Math.round(x), 0, 1, h);

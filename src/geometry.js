@@ -64,6 +64,12 @@ export const G = {
   targetGlow: { angle: Math.atan2(513, 268) },    // dolje, kod ciljnog svjetla
 };
 
+// vrste ploča: LP 12" (33 1/3) i singlica 7" (45, velika rupa za adapter)
+export const RECORDS = {
+  lp: { type: 'lp', r: 573, leadIn: 560, grooveEnd: 228, label: 190, hole: 7, rpm: 100 / 3 },
+  single: { type: 'single', r: 332, leadIn: 322, grooveEnd: 182, label: 168, hole: 72, rpm: 45 },
+};
+
 export const TAU = Math.PI * 2;
 export const RPM_BASE = 100 / 3; // 33 1/3
 

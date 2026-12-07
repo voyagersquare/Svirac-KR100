@@ -69,6 +69,29 @@ koja gotove `.exe` datoteke sprema kao artefakt `Svirac-KR100-Windows`.
 
 Glazbu možeš i povući mišem iz Explorera na gramofon, ili je otvoriti s „Otvori pomoću…".
 
+### Ploča: 12 pjesama (6 + 6) i singlica
+
+Kao na pravom gramofonu, na ploču stane najviše **12 pjesama**: **strana A (A1–A6)** i **strana B (B1–B6)**.
+Kad je ploča puna, nove pjesme se ne dodaju (poruka kaže koliko je dodano, a koliko nije stalo).
+Pjesmu iz popisa makni s ✕ da oslobodiš mjesto, a s ▲ / ▼ je premjesti (i na drugu stranu).
+
+- **LP (33⅓ okr/min, 12")**: pjesme jedne strane su „utisnute" jedna za drugom, s kratkom tišinom između.
+  Na ploči se vide razmaci između pjesama, a naljepnica piše **STRANA A / B** i popis pjesama.
+  Ručku možeš spustiti na bilo koju pjesmu, kao na pravoj ploči.
+  „▶ Sviraj stranu A/B" u popisu (ili „LP – strana A/B" u lijevom izborniku) stavlja tu stranu na gramofon.
+- **Okreni ploču** (F): stavlja drugu stranu. Na kraju strane A ploča se okrene sama (može se isključiti),
+  a s „Ponavljaj" nakon strane B opet svira strana A.
+- **Singlica (7", 45 okr/min)**: kad odabereš **jednu pjesmu** (dvoklik u popisu, gumb **45**, ili G za trenutnu pjesmu),
+  na gramofonu se pojavi mala ploča s velikom rupom i naljepnicom pjesme (s omotom, ako ga datoteka ima).
+  Adapter 45 iz ležišta gore lijevo prelazi na osovinu, a brzina se prebaci na 45.
+  Ako je ručno vratiš na 33, singlica svira presporo, kao na pravom gramofonu.
+
+  ![Singlica na gramofonu](docs/svirac-kr100-singlica.png)
+
+- Otvoriš li **jednu datoteku** (npr. dvoklikom u Exploreru), svira kao singlica. Otvoriš li **više datoteka**,
+  one popune slobodna mjesta i svira strana na kojoj je prva od njih.
+- Timer gore mjeri trenutnu pjesmu (npr. „PROTEKLO · A2"), a pregled valnog oblika pokazuje cijelu stranu s granicama pjesama.
+
 ### Tipkovnica
 
 | Tipka | Radnja |
@@ -84,7 +107,9 @@ Glazbu možeš i povući mišem iz Explorera na gramofon, ili je otvoriti s „O
 | Q | cue ručica |
 | L | ciljno svjetlo |
 | O, Ctrl+O | otvori glazbu |
-| N / B | sljedeća / prethodna |
+| N / B | sljedeća / prethodna pjesma (na kraju strane okreće ploču) |
+| F | okreni ploču (strana A ↔ B) |
+| G | trenutna pjesma kao singlica |
 | + / − | glasnoća |
 | P | popis i postavke |
 | Ctrl+N | novi gramofon (drugi prozor) |

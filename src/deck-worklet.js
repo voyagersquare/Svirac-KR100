@@ -2,12 +2,12 @@
 // Brzine su normirane: 1.0 = ploča se vrti 33 1/3 okr/min i glazba svira izvornom brzinom.
 // Jedan okretaj ploče = 1.8 s zvuka (60 / 33.333).
 
-const REV_SECONDS = 1.8;
 
 class DeckProcessor extends AudioWorkletProcessor {
   constructor() {
     super();
     this.L = null; this.R = null; this.len = 0;
+    this.revSeconds = 1.8;        // sekundi zvuka po okretaju (LP 1.8, singlica 1.333)
     this.pos = 0;                 // položaj igle u uzorcima (može biti < 0 = uvodni žlijeb)
     this.leadIn = 2 * sampleRate;
     this.recRev = 0;              // kut ploče (okretaji)
@@ -78,6 +78,7 @@ class DeckProcessor extends AudioWorkletProcessor {
         break;
       case 'seek':
         this.pos = m.pos; this.ended = false; break;
+      case 'rev': this.revSeconds = m.seconds; break;
       case 'gain': this.gain = m.value; break;
       case 'crackle': this.crackle = m.value; break;
     }
@@ -104,6 +105,7 @@ class DeckProcessor extends AudioWorkletProcessor {
     const oL = out[0], oR = out[1] || out[0];
     const n = oL.length;
     const dt = 1 / sampleRate;
+    const REV_SECONDS = this.revSeconds;
     const samplesPerRevInv = 1 / (REV_SECONDS * sampleRate);
     const holdAlpha = 1 - Math.exp(-dt / 0.006);
     const needleAlpha = 1 - Math.exp(-dt / 0.004);

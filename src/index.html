@@ -41,7 +41,7 @@
   <header>
     <div>
       <div class="now" id="nowTitle">Nema ploče</div>
-      <div class="sub" id="nowArtist">Povuci glazbu na gramofon ili otvori datoteke</div>
+      <div class="sub" id="nowArtist">Ploča prima 12 pjesama: 6 na strani A, 6 na strani B</div>
     </div>
     <button class="x" id="drawerClose" title="Zatvori (P)">&#x2715;</button>
   </header>
@@ -65,8 +65,8 @@
     <label class="rng">Pucketanje vinila <input type="range" id="sCrackle" min="0" max="1" step="0.01"><span id="vCrackle"></span></label>
     <label class="rng">Phono ton (visoki) <input type="range" id="sTone" min="4000" max="20000" step="100"><span id="vTone"></span></label>
     <label class="chk"><input type="checkbox" id="cAutoplay"> Automatski spusti iglu i pokreni kod učitavanja</label>
-    <label class="chk"><input type="checkbox" id="cAutonext"> Na kraju pjesme pusti sljedeću</label>
-    <label class="chk"><input type="checkbox" id="cRepeat"> Ponavljaj popis</label>
+    <label class="chk"><input type="checkbox" id="cAutonext"> Na kraju strane okreni ploču (singlica: sljedeća pjesma)</label>
+    <label class="chk"><input type="checkbox" id="cRepeat"> Ponavljaj (nakon strane B opet strana A)</label>
     <label class="chk"><input type="checkbox" id="cRecord"> Prikaži gramofonsku ploču (isključeno = samo slipmat)</label>
     <label class="chk"><input type="checkbox" id="cTop"> Uvijek na vrhu</label>
     <label class="sel">Mrežna frekvencija (stroboskop)
@@ -91,6 +91,7 @@
         <li><b>33 / 45</b> – brzina; Shift+klik na 45 = 78 okr/min</li>
         <li>Kotačić na <b>protuutegu</b> – glasnoća, na <b>anti-skatingu</b> – pucketanje</li>
         <li><b>Adapter 45</b> (gore lijevo) – otvori datoteke; <b>pločica</b> – ova ploča</li>
+        <li><b>Ploča</b> prima 12 pjesama: A1–A6 i B1–B6. <b>▶ Sviraj stranu</b> – LP (12"), <b>dvoklik / 45</b> na pjesmi – singlica (7", 45 okr/min)</li>
         <li>Lijevi izbornik – sve naredbe; povuci kućište ili naslov gore – pomakni prozor</li>
         <li>Gornja traka: <b>klik na timer</b> – proteklo/preostalo; <b>povuci uvećani valni oblik</b> – scratch; <b>klik/povuci pregled</b> – premotaj</li>
       </ul>
@@ -101,6 +102,7 @@
         <li>←/→ – nudge · Shift+←/→ – premotaj ±10 s</li>
         <li>Z / C – scratch unatrag / naprijed (drži)</li>
         <li>Q – cue ručica · L – ciljno svjetlo · O – otvori · N/B – sljedeća/prethodna</li>
+        <li>F – okreni ploču · G – trenutna pjesma kao singlica</li>
         <li>+/- – glasnoća · P – ova ploča · F11 – puni zaslon</li>
       </ul>
     </div>
